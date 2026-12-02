@@ -14,10 +14,11 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Daire Seçim Listeleri</title>
-    <!-- Site simgesi (sekme, sık kullanılanlar, ana ekran) -->
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%234F46E5%22/%3E%3Cg transform=%22translate(13 12) scale(1.58)%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%222.1%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22%3E%3Cpath d=%22M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6%22/%3E%3C/g%3E%3C/svg%3E">
-    <link rel="icon" type="image/png" sizes="180x180" href="data:image/png;base64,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">
-    <link rel="apple-touch-icon" href="data:image/png;base64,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">
+    <!-- Site simgesi (sekme, sık kullanılanlar, ana ekran) — dosyalar index.html ile aynı klasörde -->
+    <link rel="icon" href="favicon.ico" sizes="48x48">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <link rel="manifest" href="site.webmanifest">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
     <!-- Babel kaldırıldı: JSX yayından önce derlendi -->
@@ -583,6 +584,12 @@ const OnayFormu = (() => {
             '<figure class="foto"><img src="' + kacis(u) + '" alt=""><figcaption>' + kacis(m.ad) +
             ' · Fotoğraf ' + (i + 1) + '</figcaption></figure>').join('') + '</div>';
     };
+    // Mahal fotoğrafları mahal tablosunun son satırıdır: sayfaya sığmayıp taşarlarsa
+    // yeni sayfada da mahal başlığı (thead) tekrar yazılır
+    const fotoSatiri = (m, kolon) => {
+        const izgara = fotoIzgarasi(m);
+        return izgara ? '<tbody class="foto-govde"><tr><td class="foto-hucre" colspan="' + kolon + '">' + izgara + '</td></tr></tbody>' : '';
+    };
     const logoHtml = (veri, sinif) => {
         const u = guvenliAdres(veri.firma && veri.firma.logo);
         return u ? '<img class="' + sinif + '" src="' + kacis(u) + '" alt="">' : '';
@@ -605,11 +612,14 @@ const OnayFormu = (() => {
             '<div><span>FORM TARİHİ</span><b>' + kacis(veri.tarih) + '</b></div>' +
             '<div><span>DURUM</span><b class="' + (temiz(veri.onayTarihi) ? 'onayli' : 'bekliyor') + '">' + kacis(durumMetni(veri)) + '</b></div>' +
             '</div>';
+        const kolon = ayar.gorselli ? 3 : 2;
         mahaller(veri).forEach((m) => {
-            h += '<div class="k-mahal"><div class="k-mahal-bas"><h2>' + kacis(m.ad) + '</h2><span>' +
-                (m.satirlar || []).length + ' kalem</span></div>';
+            // Mahal başlığı tablo başlığıdır (thead): mahal sayfaya sığmazsa yeni sayfada tekrar yazılır
+            h += '<div class="k-mahal"><table class="k-tablo"><thead><tr><th class="bas-hucre" colspan="' + kolon + '">' +
+                '<div class="k-mahal-bas"><h2>' + kacis(m.ad) + '</h2><span>' +
+                (m.satirlar || []).length + ' kalem</span></div></th></tr></thead>';
             if ((m.satirlar || []).length) {
-                h += '<table class="k-tablo">';
+                h += '<tbody>';
                 (m.satirlar || []).forEach((s) => {
                     const alt = ikincil(s);
                     const mk = miktarMetni(s);
@@ -620,9 +630,9 @@ const OnayFormu = (() => {
                         (alt ? '<div class="meta">' + alt + '</div>' : '') + '</td>' +
                         '<td class="mk">' + (mk ? kacis(mk) : '<span class="yok">—</span>') + '</td></tr>';
                 });
-                h += '</table>';
+                h += '</tbody>';
             }
-            h += fotoIzgarasi(m) + '</div>';
+            h += fotoSatiri(m, kolon) + '</table></div>';
         });
         return h + '</section>';
     };
@@ -637,22 +647,31 @@ const OnayFormu = (() => {
             '<div>Durum <b>' + kacis(durumMetni(veri)) + '</b></div>' +
             (firma ? '<div>' + kacis(firma) + '</div>' : '') + '</div></header>';
         mahaller(veri).forEach((m) => {
-            h += '<div class="ka-mahal"><div class="ka-mahal-bas"><h2>' + kacis(m.ad) + '</h2><i></i><span>' +
-                (m.satirlar || []).length + ' kalem</span></div>';
-            if ((m.satirlar || []).length) {
-                h += '<div class="ka-izgara">';
-                (m.satirlar || []).forEach((s) => {
-                    const alt = ikincil(s);
-                    const mk = miktarMetni(s);
-                    h += '<div class="kart">' + (ayar.gorselli ? gorselKutusu(s, 'res') : '') +
-                        '<div class="yz"><div class="tur">' + kacis(temiz(s.tur)) + '</div>' +
-                        '<div class="ad">' + malzemeHtml(s) + '</div>' +
-                        (alt ? '<div class="meta">' + alt + '</div>' : '') +
-                        (mk ? '<span class="mk">' + kacis(mk) + '</span>' : '') + '</div></div>';
-                });
-                h += '</div>';
+            // Mahal başlığı tablo başlığıdır (thead); kartlar üçerli satırlardır
+            h += '<div class="ka-mahal"><table class="ka-tablo"><thead><tr><th class="bas-hucre" colspan="3">' +
+                '<div class="ka-mahal-bas"><h2>' + kacis(m.ad) + '</h2><i></i><span>' +
+                (m.satirlar || []).length + ' kalem</span></div></th></tr></thead>';
+            const satirlar = m.satirlar || [];
+            if (satirlar.length) {
+                h += '<tbody>';
+                for (let i = 0; i < satirlar.length; i += 3) {
+                    h += '<tr class="kart-satir">';
+                    for (let j = i; j < i + 3; j++) {
+                        const s = satirlar[j];
+                        if (!s) { h += '<td class="kart-hucre"></td>'; continue; }
+                        const alt = ikincil(s);
+                        const mk = miktarMetni(s);
+                        h += '<td class="kart-hucre"><div class="kart">' + (ayar.gorselli ? gorselKutusu(s, 'res') : '') +
+                            '<div class="yz"><div class="tur">' + kacis(temiz(s.tur)) + '</div>' +
+                            '<div class="ad">' + malzemeHtml(s) + '</div>' +
+                            (alt ? '<div class="meta">' + alt + '</div>' : '') +
+                            (mk ? '<span class="mk">' + kacis(mk) + '</span>' : '') + '</div></div></td>';
+                    }
+                    h += '</tr>';
+                }
+                h += '</tbody>';
             }
-            h += fotoIzgarasi(m) + '</div>';
+            h += fotoSatiri(m, 3) + '</table></div>';
         });
         return h + '</section>';
     };
@@ -672,20 +691,20 @@ const OnayFormu = (() => {
             '<div class="t-sag">' + logoHtml(veri, 'logo') + (firma ? '<div>' + kacis(firma) + '</div>' : '') +
             '<div>Form tarihi <b>' + kacis(veri.tarih) + '</b></div><div>Durum <b>' + kacis(durumMetni(veri)) + '</b></div></div></header>';
         mahaller(veri).forEach((m) => {
+            // Satırı olmayan (yalnız fotoğraflı) mahalde sütun başlıkları yazılmaz
+            h += '<table class="t-tablo">' + kolon + '<thead><tr class="t-mahal"><th colspan="' + genislik.length + '">' +
+                kacis(m.ad) + '</th></tr>' + ((m.satirlar || []).length ? basliklar : '') + '</thead>';
             if ((m.satirlar || []).length) {
-                h += '<table class="t-tablo">' + kolon + '<thead><tr class="t-mahal"><th colspan="' + genislik.length + '">' +
-                    kacis(m.ad) + '</th></tr>' + basliklar + '</thead><tbody>';
+                h += '<tbody>';
                 (m.satirlar || []).forEach((s) => {
                     h += '<tr><td class="s">' + kacis(temiz(s.tur)) + '</td><td class="s">' + kacis(temiz(s.altGrup)) + '</td>' +
                         '<td class="s">' + kacis(temiz(s.tip)) + '</td><td class="ad">' + malzemeHtml(s) + '</td>' +
                         '<td class="r">' + kacis(miktarMetni(s)) + '</td>' +
                         (ayar.gorselli ? '<td class="r">' + gorselKutusu(s, 't-res') + '</td>' : '') + '</tr>';
                 });
-                h += '</tbody></table>';
-            } else {
-                h += '<div class="t-mahal-yalniz">' + kacis(m.ad) + '</div>';
+                h += '</tbody>';
             }
-            h += fotoIzgarasi(m);
+            h += fotoSatiri(m, genislik.length) + '</table>';
         });
         return h + '</section>';
     };
@@ -768,6 +787,7 @@ const OnayFormu = (() => {
         c += '.foto-izgara{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--foto,400px),1fr));gap:14px;margin:12px 0 4px}';
         c += '.foto{margin:0;border:1px solid #e2e8f0;border-radius:10px;padding:8px;page-break-inside:avoid;break-inside:avoid}';
         c += '.foto img{width:100%;height:var(--foto,400px);object-fit:contain;background:#f8fafc;border-radius:6px;display:block}';
+        c += 'table td.foto-hucre{padding:0;border:0}.k-tablo .foto-govde tr,.ka-tablo .foto-govde tr,.t-tablo .foto-govde tr{page-break-inside:auto;break-inside:auto}';
         c += '.foto figcaption{font-size:10px;color:#94a3b8;margin-top:6px;text-align:center;letter-spacing:.4px}';
 
         // Kurumsal
@@ -785,6 +805,7 @@ const OnayFormu = (() => {
         c += '.k-mahal-bas{display:flex;align-items:baseline;gap:10px;border-bottom:1px solid #cbd5e1;padding-bottom:6px;page-break-after:avoid;break-after:avoid}';
         c += '.k-mahal-bas h2{font-weight:600;font-size:' + f.mahalBaslik + 'px;margin:0}.k-mahal-bas span{font-size:10.5px;color:#94a3b8}';
         c += '.k-tablo{width:100%;border-collapse:collapse}';
+        c += '.k-tablo thead{display:table-header-group}.k-tablo th.bas-hucre{padding:0 0 4px;text-align:left;font-weight:inherit}';
         c += '.k-tablo tr{page-break-inside:avoid;break-inside:avoid}';
         c += '.k-tablo td{padding:8px 6px;border-bottom:1px solid #f1f5f9;vertical-align:middle}';
         c += '.k-tablo td.g{width:' + (gK + 12) + 'px}.k-tablo .kutu{width:' + gK + 'px;height:' + gK + 'px}';
@@ -804,8 +825,10 @@ const OnayFormu = (() => {
         c += '.ka-mahal{margin:0 0 20px}';
         c += '.ka-mahal-bas{display:flex;align-items:center;gap:12px;margin:4px 0 12px;page-break-after:avoid;break-after:avoid}';
         c += '.ka-mahal-bas h2{font-weight:600;font-size:' + Math.round(f.mahalBaslik * 1.1) + 'px;margin:0}.ka-mahal-bas i{flex:1;height:1px;background:#e2e8f0}.ka-mahal-bas span{font-size:10.5px;color:#94a3b8}';
-        c += '.ka-izgara{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}';
-        c += '.kart{border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;page-break-inside:avoid;break-inside:avoid}';
+        c += '.ka-tablo{width:calc(100% + 12px);margin:0 -6px;border-collapse:separate;border-spacing:0;table-layout:fixed}';
+        c += '.ka-tablo thead{display:table-header-group}.ka-tablo th.bas-hucre{padding:0 6px;text-align:left;font-weight:inherit}';
+        c += '.kart-satir{page-break-inside:avoid;break-inside:avoid}.kart-hucre{padding:6px;vertical-align:top;height:1px}.ka-tablo td.foto-hucre{padding:0 6px}';
+        c += '.kart{height:100%;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;page-break-inside:avoid;break-inside:avoid}';
         c += '.kart .res{height:' + gC + 'px;border:0;border-bottom:1px solid #e2e8f0;border-radius:0}';
         c += '.kart .res.na{border-bottom-style:dashed}';
         c += '.kart .yz{padding:9px 11px 11px}';
@@ -824,7 +847,6 @@ const OnayFormu = (() => {
         c += '.t-tablo thead{display:table-header-group}';
         c += '.t-tablo tr{page-break-inside:avoid;break-inside:avoid}';
         c += '.t-mahal th{text-align:left;padding:14px 8px 6px;font-family:\'Fraunces\',Georgia,serif;font-weight:600;font-size:' + f.mahalBaslik + 'px;color:#1e293b;border-bottom:1px solid #cbd5e1}';
-        c += '.t-mahal-yalniz{font-family:\'Fraunces\',Georgia,serif;font-weight:600;font-size:' + f.mahalBaslik + 'px;padding:14px 8px 6px;border-bottom:1px solid #cbd5e1}';
         c += '.t-sutunlar th{font-size:' + Math.max(8, f.tabloBaslik - 4) + 'px;letter-spacing:1.3px;color:#94a3b8;font-weight:700;text-align:left;text-transform:uppercase;padding:7px 8px;border-bottom:1.5px solid #1e293b}';
         c += '.t-tablo th.r,.t-tablo td.r{text-align:right}';
         c += '.t-tablo td{padding:7px 8px;border-bottom:1px solid #f1f5f9;vertical-align:middle;font-size:' + Math.max(9, f.tabloVeri - 2) + 'px;word-wrap:break-word}';
@@ -14360,6 +14382,9 @@ function App() {
     }
     win.document.write(html);
     win.document.close();
+    try {
+      win.focus();
+    } catch (e) {}
     if (withPhotos && photosMissing > 0) {
       console.log(`🖼️ Ürün görseli: ${photosFound} bulundu, ${photosMissing} ürünün fotoğrafı yok (Veri Tabanı → 📷 ile ekleyebilirsiniz)`);
     }
