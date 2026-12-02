@@ -17,7 +17,9 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
     <!-- Babel kaldırıldı: JSX yayından önce derlendi -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <!-- SheetJS 0.20.3 (resmî dağıtım): 0.18.5'teki, Excel dosyası okurken tetiklenen
+         bilinen açıklar (CVE-2023-30533, CVE-2024-22363) bu sürümde kapalı -->
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
     <!-- Tailwind yayından önce derlendi, aşağıda gömülü -->
     
@@ -26,9 +28,8 @@
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-storage-compat.js"></script>
-    
-    <!-- Google Drive API -->
-    <script src="https://apis.google.com/js/api.js"></script>
+    <!-- Google Drive API betiği kaldırıldı: hiçbir yerde kullanılmıyordu -->
+
     
     <style>
         /* Miktar alanlarındaki artır/azalt oklarını kaldır */
@@ -289,7 +290,7 @@ const uploadPhotoToStorage = async (base64Data, userId, projectId, apartmentId, 
     return downloadURL;
   } catch (error) {
     console.error('❌ Storage yükleme hatası:', error);
-    return base64Data;
+    throw new Error('Fotoğraf buluta yüklenemedi: ' + kayitHatasiniAcikla(error));
   }
 };
 const uploadIconToStorage = async (base64Data, userId, iconType, iconId) => {
@@ -319,7 +320,7 @@ const uploadIconToStorage = async (base64Data, userId, iconType, iconId) => {
     return downloadURL;
   } catch (error) {
     console.error('❌ Icon storage yükleme hatası:', error);
-    return base64Data;
+    throw new Error('Görsel buluta yüklenemedi: ' + kayitHatasiniAcikla(error));
   }
 };
 const makeProductKey = (cat, subgroup, subgroup2, name) => [cat || '-', subgroup || '-', subgroup2 || '-', name || ''].join('|');
@@ -373,7 +374,7 @@ const uploadProductPhotoToStorage = async (base64Data, userId, productKey) => {
     return downloadURL;
   } catch (error) {
     console.error('❌ Ürün fotoğrafı yükleme hatası:', error);
-    return base64Data;
+    throw new Error('Ürün görseli buluta yüklenemedi: ' + kayitHatasiniAcikla(error));
   }
 };
 const storageUrlDuzelt = url => {
@@ -414,8 +415,9 @@ const deletePhotoFromStorage = async photoURL => {
   }
 };
 const compressImage = async (base64Data, maxWidth = 800, quality = 0.5) => {
-  return new Promise(resolve => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
+    img.onerror = () => reject(new Error('Görsel açılamadı. Dosya bozuk ya da desteklenmeyen biçimde (ör. HEIC) olabilir; JPG veya PNG deneyin.'));
     img.onload = () => {
       const canvas = document.createElement('canvas');
       let width = img.width;
@@ -479,7 +481,11 @@ const archiveProject = async project => {
     return false;
   }
 };
-const loadArchivedProjects = async () => {
+const loadArchivedProjects = async ctx => {
+  const {
+    setLoadingArchives,
+    setArchivedProjects
+  } = ctx;
   if (!storage || !auth || !auth.currentUser) {
     return [];
   }
@@ -509,23 +515,37 @@ const loadArchivedProjects = async () => {
   } catch (error) {
     console.error('❌ Arşiv yükleme hatası:', error);
     setLoadingArchives(false);
+    alert('❌ Arşiv listesi alınamadı: ' + (error && error.message || error));
     return [];
   }
 };
-const restoreProject = async archive => {
+const restoreProject = async (archive, ctx) => {
+  const {
+    projects,
+    updateProjects,
+    setCurrentPrj,
+    setCurrentApt,
+    setShowArchiveModal
+  } = ctx;
   try {
     const response = await fetch(archive.downloadURL);
+    if (!response.ok) throw new Error('Dosya indirilemedi (' + response.status + ')');
     const archiveData = await response.json();
-    if (!archiveData.project) {
+    const p = archiveData && archiveData.project;
+    if (!p || typeof p !== 'object' || !Array.isArray(p.apartments)) {
       alert('❌ Geçersiz arşiv dosyası!');
       return false;
     }
-    const restoredProject = archiveData.project;
-    const newId = Math.max(...projects.map(p => p.id), 0) + 1;
+    const restoredProject = {
+      ...JSON.parse(JSON.stringify(p)),
+      apartments: migrateApartments(JSON.parse(JSON.stringify(p.apartments)))
+    };
+    const newId = Math.max(0, ...projects.map(x => Number(x.id) || 0)) + 1;
     restoredProject.id = newId;
-    restoredProject.name = restoredProject.name + ' (Geri Yüklendi)';
-    const updatedProjects = [...projects, restoredProject];
-    updateProjects(updatedProjects);
+    restoredProject.name = String(restoredProject.name || 'Proje') + ' (Geri Yüklendi)';
+    updateProjects([...projects, restoredProject], {
+      sistem: true
+    });
     setCurrentPrj(newId);
     if (restoredProject.apartments[0]) {
       setCurrentApt(restoredProject.apartments[0].id);
@@ -560,15 +580,18 @@ const downloadArchive = async archive => {
     alert('❌ İndirme başarısız: ' + error.message);
   }
 };
-const deleteArchive = async archive => {
+const deleteArchive = async (archive, ctx) => {
+  const {
+    setArchivedProjects
+  } = ctx;
   if (!storage) return false;
-  if (!confirm(`"${archive.projectName}" arşivini kalıcı olarak silmek istediğinize emin misiniz?`)) {
+  if (!confirm(`"${archive.projectName}" arşivini kalıcı olarak silmek istediğinize emin misiniz?\n\nBu işlem geri alınamaz.`)) {
     return false;
   }
   try {
     const storageRef = storage.ref(archive.path);
     await storageRef.delete();
-    setArchivedProjects(archivedProjects.filter(a => a.path !== archive.path));
+    setArchivedProjects(onceki => onceki.filter(a => a.path !== archive.path));
     alert('✅ Arşiv silindi!');
     return true;
   } catch (error) {
@@ -589,7 +612,7 @@ const signIn = async (email, password) => {
     };
   } catch (error) {
     let errorMsg = 'Giriş başarısız';
-    if (error.code === 'auth/wrong-password') errorMsg = 'Şifre yanlış';else if (error.code === 'auth/user-not-found') errorMsg = 'Kullanıcı bulunamadı';else if (error.code === 'auth/invalid-email') errorMsg = 'Geçersiz email';
+    if (error.code === 'auth/wrong-password') errorMsg = 'Şifre yanlış';else if (error.code === 'auth/user-not-found') errorMsg = 'Kullanıcı bulunamadı';else if (error.code === 'auth/invalid-email') errorMsg = 'Geçersiz email';else if (error.code === 'auth/invalid-credential' || error.code === 'auth/invalid-login-credentials') errorMsg = 'E-posta ya da şifre hatalı';else if (error.code === 'auth/too-many-requests') errorMsg = 'Çok fazla deneme yapıldı. Biraz bekleyip tekrar deneyin.';else if (error.code === 'auth/network-request-failed') errorMsg = 'İnternet bağlantısı yok';else if (error.code === 'auth/user-disabled') errorMsg = 'Bu hesap devre dışı bırakılmış';
     return {
       success: false,
       error: errorMsg
@@ -635,7 +658,7 @@ const resetPassword = async email => {
     };
   } catch (error) {
     let errorMsg = 'Şifre sıfırlama başarısız';
-    if (error.code === 'auth/user-not-found') errorMsg = 'Bu email kayıtlı değil';else if (error.code === 'auth/invalid-email') errorMsg = 'Geçersiz email';
+    if (error.code === 'auth/user-not-found') errorMsg = 'Bu email kayıtlı değil';else if (error.code === 'auth/invalid-email') errorMsg = 'Geçersiz email';else if (error.code === 'auth/too-many-requests') errorMsg = 'Çok fazla deneme yapıldı. Biraz bekleyip tekrar deneyin.';else if (error.code === 'auth/network-request-failed') errorMsg = 'İnternet bağlantısı yok';
     return {
       success: false,
       error: errorMsg
@@ -678,11 +701,13 @@ const updateSessionInfo = async (user, secenek) => {
     await db.collection('activeSessions').doc(user.uid).set(veri, {
       merge: true
     });
-    await db.collection('userSettings').doc(user.uid).set({
-      email: user.email
-    }, {
-      merge: true
-    });
+    if (sahiplen) {
+      await db.collection('userSettings').doc(user.uid).set({
+        email: user.email
+      }, {
+        merge: true
+      });
+    }
     console.log(sahiplen ? '📝 Oturum bu cihaz adına sahiplenildi: ' + currentSessionId : '💓 Oturum canlılık sinyali gönderildi');
   } catch (error) {
     console.error('❌ Oturum bilgisi güncelleme hatası:', error);
@@ -843,16 +868,21 @@ const saveToFirebase = async data => {
   if (!firebaseEnabled || !db || !auth || !auth.currentUser) return false;
   try {
     const userId = auth.currentUser.uid;
-    if (!(await bosVeriKorumasi(userId, data))) return false;
+    if (!(await bosVeriKorumasi(userId, data))) {
+      sonKayitHatasi = 'Buluttaki dolu kaydın üzerine boş veri yazılması engellendi.';
+      return false;
+    }
     const migratedData = await migrateIconsToStorage(data);
     await db.collection('appData').doc(userId).set({
       ...stripUndefined(migratedData),
       lastUpdate: firebase.firestore.FieldValue.serverTimestamp()
     });
     console.log('✅ Firebase\'e kaydedildi (Kullanıcı:', userId.substring(0, 8) + '...)');
+    sonKayitHatasi = '';
     return true;
   } catch (error) {
     console.error('❌ Firebase kayıt hatası:', error);
+    sonKayitHatasi = kayitHatasiniAcikla(error);
     return false;
   }
 };
@@ -869,9 +899,11 @@ const saveToFirebaseWithUserId = async (targetUserId, data) => {
       lastUpdate: firebase.firestore.FieldValue.serverTimestamp()
     });
     console.log('✅ Firebase\'e kaydedildi (Hedef:', targetUserId.substring(0, 8) + '...)');
+    sonKayitHatasi = '';
     return true;
   } catch (error) {
     console.error('❌ Firebase kayıt hatası:', error);
+    sonKayitHatasi = kayitHatasiniAcikla(error);
     return false;
   }
 };
@@ -901,6 +933,117 @@ const veriHashi = d => stableStringify({
   cl: d.companyLogo || '',
   pf: d.pdfFonts || {}
 });
+const htmlKacis = v => String(v === null || v === undefined ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const guvenliResimAdresi = u => {
+  if (typeof u !== 'string') return '';
+  const t = u.trim();
+  return /^(https?:\/\/|data:image\/)/i.test(t) ? t : '';
+};
+const guvenliSayfaAdi = (wb, ad) => {
+  let temiz = String(ad === undefined || ad === null ? 'Sayfa' : ad).replace(/[\\\/?*\[\]:]/g, '-').trim() || 'Sayfa';
+  const kisalt = (m, n) => {
+    const h = Array.from(m);
+    return h.length > n ? h.slice(0, n).join('') : m;
+  };
+  const sigar = m => {
+    let x = m;
+    while (x.length > 31) x = Array.from(x).slice(0, -1).join('');
+    return x;
+  };
+  temiz = sigar(kisalt(temiz, 31));
+  const mevcut = new Set((wb && wb.SheetNames || []).map(x => x.toLocaleLowerCase('tr-TR')));
+  if (!mevcut.has(temiz.toLocaleLowerCase('tr-TR'))) return temiz;
+  for (let i = 2; i < 1000; i++) {
+    const ek = ` (${i})`;
+    let govde = temiz;
+    while (govde.length && (govde + ek).length > 31) govde = Array.from(govde).slice(0, -1).join('');
+    const aday = govde + ek;
+    if (!mevcut.has(aday.toLocaleLowerCase('tr-TR'))) return aday;
+  }
+  return temiz;
+};
+if (typeof XLSX !== 'undefined' && XLSX.utils && !XLSX.utils.__guvenliSayfaAdi) {
+  const orjinalEkle = XLSX.utils.book_append_sheet;
+  XLSX.utils.book_append_sheet = (wb, ws, ad, ...geri) => orjinalEkle(wb, ws, guvenliSayfaAdi(wb, ad), ...geri);
+  XLSX.utils.__guvenliSayfaAdi = true;
+}
+const nesneMi = x => !!x && typeof x === 'object' && !Array.isArray(x);
+const projeyiDogrula = (p, sira) => {
+  const ad = `Proje ${sira + 1}`;
+  if (!nesneMi(p)) return `${ad} geçersiz.`;
+  if (p.id === undefined || p.id === null) return `${ad}: kimlik (id) yok.`;
+  if (!Array.isArray(p.apartments)) return `${ad}: daire listesi yok.`;
+  for (let i = 0; i < p.apartments.length; i++) {
+    const a = p.apartments[i];
+    if (!nesneMi(a)) return `${ad}, daire ${i + 1} geçersiz.`;
+    if (a.id === undefined || a.id === null) return `${ad}, daire ${i + 1}: kimlik (id) yok.`;
+    if (typeof a.name !== 'string') return `${ad}, daire ${i + 1}: adı yok.`;
+    if (a.data !== undefined && !nesneMi(a.data)) return `${ad}, "${a.name}": seçim verisi bozuk.`;
+    if (a.customRooms !== undefined && !Array.isArray(a.customRooms)) return `${ad}, "${a.name}": mahal listesi bozuk.`;
+  }
+  return null;
+};
+const yedekVerisiniDogrula = v => {
+  if (!nesneMi(v)) return 'Dosya bir yedek değil.';
+  if (!Array.isArray(v.projects) || v.projects.length === 0) return 'Dosyada proje yok.';
+  for (let i = 0; i < v.projects.length; i++) {
+    const h = projeyiDogrula(v.projects[i], i);
+    if (h) return h;
+  }
+  if (v.customRooms !== undefined && !Array.isArray(v.customRooms)) return 'Mahal listesi (customRooms) bozuk.';
+  if (v.baseRooms !== undefined && !Array.isArray(v.baseRooms)) return 'Temel mahal listesi (baseRooms) bozuk.';
+  if (v.roomOrder !== undefined && !Array.isArray(v.roomOrder)) return 'Mahal sırası bozuk.';
+  if (v.fieldLabels !== undefined && !nesneMi(v.fieldLabels)) return 'Alan tanımları bozuk.';
+  if (v.materials !== undefined && !nesneMi(v.materials)) return 'Malzeme veritabanı bozuk.';
+  if (v.ceramicData !== undefined && !(nesneMi(v.ceramicData) && Array.isArray(v.ceramicData.items || []))) return 'Seramik veritabanı bozuk.';
+  return null;
+};
+const VERI_ANAHTARLARI = ['projects_data', 'custom_rooms', 'base_rooms', 'room_order', 'field_labels', 'material_database', 'ceramic_data', 'product_photos', 'company_name', 'company_logo', 'pdf_font_sizes', 'icon_library'];
+const YEREL_SAHIP_ANAHTARI = 'yerel_veri_sahibi';
+const ADMIN_YEDEK_ANAHTARI = 'admin_gorunum_yedegi';
+const yerelVeriyiTemizle = () => {
+  VERI_ANAHTARLARI.forEach(k => {
+    try {
+      localStorage.removeItem(k);
+    } catch (e) {}
+  });
+};
+const adminYereliniYedekle = () => {
+  if (localStorage.getItem(ADMIN_YEDEK_ANAHTARI)) return;
+  const yedek = {};
+  VERI_ANAHTARLARI.forEach(k => {
+    yedek[k] = localStorage.getItem(k);
+  });
+  localStorage.setItem(ADMIN_YEDEK_ANAHTARI, JSON.stringify(yedek));
+};
+const adminYereliniGeriYukle = () => {
+  const ham = localStorage.getItem(ADMIN_YEDEK_ANAHTARI);
+  if (!ham) return false;
+  try {
+    const yedek = JSON.parse(ham);
+    VERI_ANAHTARLARI.forEach(k => {
+      if (yedek[k] === null || yedek[k] === undefined) localStorage.removeItem(k);else localStorage.setItem(k, yedek[k]);
+    });
+  } catch (e) {
+    console.error('❌ Admin yerel yedeği geri yüklenemedi:', e);
+  }
+  localStorage.removeItem(ADMIN_YEDEK_ANAHTARI);
+  return true;
+};
+try {
+  if (adminYereliniGeriYukle()) console.log('↩️ Admin görüntüleme yedeği geri yüklendi');
+} catch (e) {}
+let sonKayitHatasi = '';
+const kayitHatasiniAcikla = error => {
+  const kod = error && error.code || '';
+  if (kod === 'invalid-argument' || /exceeds the maximum|too large/i.test(error && error.message || '')) {
+    return 'Veri, bulutun tek kayıt sınırını (1 MB) aşıyor.';
+  }
+  if (kod === 'permission-denied') return 'Buluta yazma izni yok.';
+  if (kod === 'resource-exhausted') return 'Bulut kotası doldu.';
+  if (kod === 'unavailable' || !navigator.onLine) return 'İnternet bağlantısı yok.';
+  return error && error.message || 'Bilinmeyen hata';
+};
 const migrateRoomsData = rooms => {
   if (!rooms || !Array.isArray(rooms)) return rooms;
   return rooms.map(room => ({
@@ -970,19 +1113,16 @@ const migrateApartments = apartments => {
 };
 const loadFromFirebase = async () => {
   if (!firebaseEnabled || !db || !auth || !auth.currentUser) return null;
-  try {
-    const userId = auth.currentUser.uid;
-    const doc = await db.collection('appData').doc(userId).get();
-    if (doc.exists) {
-      console.log('✅ Firebase\'den yüklendi (Kullanıcı:', userId.substring(0, 8) + '...)');
-      return doc.data();
-    }
-    console.log('ℹ️ Firebase\'de veri yok, yeni kullanıcı');
-    return null;
-  } catch (error) {
-    console.error('❌ Firebase yükleme hatası:', error);
-    return null;
+  const userId = auth.currentUser.uid;
+  const doc = await db.collection('appData').doc(userId).get({
+    source: 'server'
+  });
+  if (doc.exists) {
+    console.log('✅ Firebase\'den yüklendi (Kullanıcı:', userId.substring(0, 8) + '...)');
+    return doc.data();
   }
+  console.log('ℹ️ Firebase\'de veri yok, yeni kullanıcı');
+  return null;
 };
 const setupFirebaseListener = callback => {
   if (!firebaseEnabled || !db || !auth || !auth.currentUser) return null;
@@ -2610,6 +2750,10 @@ function App() {
   const [notAra, setNotAra] = useState('');
   const [notSuzgec, setNotSuzgec] = useState('dolu');
   const [notTumProjeler, setNotTumProjeler] = useState(false);
+  const notGorunurRef = React.useRef({
+    anahtar: null,
+    idler: null
+  });
   const [showDurumModal, setShowDurumModal] = useState(false);
   const [sadeceEksikMahal, setSadeceEksikMahal] = useState(false);
   const [acikMahalMenu, setAcikMahalMenu] = useState(null);
@@ -2680,6 +2824,12 @@ function App() {
   const applyingRemoteRef = React.useRef(false);
   const lastAppliedDataRef = React.useRef('');
   const initialLoadDoneRef = React.useRef(false);
+  const kaydediliyorHashRef = React.useRef('');
+  const sonHashRef = React.useRef('');
+  const bulutYuklenemediRef = React.useRef(false);
+  const tabanHashRef = React.useRef('');
+  const [yuklemeDenemesi, setYuklemeDenemesi] = useState(0);
+  const [kayitDenemesi, setKayitDenemesi] = useState(0);
   const [showNewProjectModal, setShowNewProjectModal] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const [selectedTemplate, setSelectedTemplate] = useState('2+1');
@@ -2714,11 +2864,29 @@ function App() {
       setAuthLoading(false);
       return;
     }
+    let oncekiUid = null;
     const unsubscribe = auth.onAuthStateChanged(async user => {
+      if (!user && oncekiUid) {
+        adminYereliniGeriYukle();
+        window.location.reload();
+        return;
+      }
+      if (user) {
+        const sahip = localStorage.getItem(YEREL_SAHIP_ANAHTARI);
+        if (sahip && sahip !== user.uid) {
+          console.log('🧹 Yerel veri başka kullanıcıya ait, temizleniyor');
+          yerelVeriyiTemizle();
+          localStorage.setItem(YEREL_SAHIP_ANAHTARI, user.uid);
+          window.location.reload();
+          return;
+        }
+        localStorage.setItem(YEREL_SAHIP_ANAHTARI, user.uid);
+        oncekiUid = user.uid;
+      }
       setUser(user);
       setAuthLoading(false);
       if (user) {
-        console.log('✅ Kullanıcı giriş yaptı:', user.email);
+        console.log('✅ Kullanıcı giriş yaptı');
         try {
           const adminDoc = await db.collection('admins').doc(user.uid).get();
           const isUserAdmin = adminDoc.exists && adminDoc.data().role === 'admin';
@@ -2743,6 +2911,8 @@ function App() {
     if (devretmeCalisiyorRef.current) return;
     devretmeCalisiyorRef.current = true;
     try {
+      if (viewingUserId) return;
+      if (!initialLoadDoneRef.current) return;
       try {
         localStorage.setItem('projects_data', JSON.stringify(projects));
         localStorage.setItem('custom_rooms', JSON.stringify(customRooms));
@@ -2881,17 +3051,25 @@ function App() {
       setMaterials(newMat);
     }
   }, [materials]);
+  const guncelVeriRef = React.useRef(null);
+  guncelVeriRef.current = {
+    projects,
+    customRooms,
+    baseRooms,
+    fieldLabels,
+    roomOrder,
+    materials,
+    ceramicData,
+    productPhotos,
+    companyName,
+    companyLogo,
+    pdfFonts
+  };
+  const viewingUserIdRef = React.useRef(null);
+  viewingUserIdRef.current = viewingUserId;
   useEffect(() => {
     if (authLoading || !user) return;
-    if (!initialLoadDoneRef.current) {
-      console.log('⏭️ İlk yükleme tamamlanmadı, autosave atlanıyor');
-      return;
-    }
-    if (applyingRemoteRef.current) {
-      console.log('⏭️ Uzaktan gelen güncelleme, autosave atlanıyor');
-      return;
-    }
-    const currentHash = veriHashi({
+    sonHashRef.current = veriHashi({
       projects,
       customRooms,
       baseRooms,
@@ -2904,14 +3082,26 @@ function App() {
       companyLogo,
       pdfFonts
     });
+    if (viewingUserId) return;
+    if (!initialLoadDoneRef.current) {
+      console.log('⏭️ İlk yükleme tamamlanmadı, autosave atlanıyor');
+      return;
+    }
+    if (applyingRemoteRef.current) {
+      console.log('⏭️ Uzaktan gelen güncelleme, autosave atlanıyor');
+      return;
+    }
+    const currentHash = sonHashRef.current;
     if (currentHash === lastAppliedDataRef.current) {
       console.log('⏭️ İçerik değişmedi, autosave gereksiz');
       return;
     }
     if (firebaseSync && firebaseEnabled && user) {
+      let iptal = false;
+      let yenidenDeneme = null;
       const saveTimeout = setTimeout(async () => {
-        lastAppliedDataRef.current = currentHash;
-        await saveToFirebase({
+        kaydediliyorHashRef.current = currentHash;
+        const basarili = await saveToFirebase({
           projects,
           customRooms,
           baseRooms,
@@ -2924,10 +3114,44 @@ function App() {
           companyLogo,
           pdfFonts
         });
+        if (kaydediliyorHashRef.current === currentHash) kaydediliyorHashRef.current = '';
+        if (basarili) {
+          lastAppliedDataRef.current = currentHash;
+          setLastSyncTime(new Date());
+          setFirebaseStatus(s => s && s.type === 'error' && s.kayitHatasi ? {
+            connected: true,
+            message: 'Buluta kaydedildi',
+            type: 'success'
+          } : s);
+        } else if (!iptal) {
+          setFirebaseStatus({
+            connected: false,
+            type: 'error',
+            kayitHatasi: true,
+            message: '⚠️ Buluta kaydedilemedi: ' + (sonKayitHatasi || 'bilinmeyen hata') + ' Tekrar denenecek.'
+          });
+          yenidenDeneme = setTimeout(() => setKayitDenemesi(n => n + 1), 20000);
+        }
       }, 2000);
-      return () => clearTimeout(saveTimeout);
+      return () => {
+        iptal = true;
+        clearTimeout(saveTimeout);
+        if (yenidenDeneme) clearTimeout(yenidenDeneme);
+      };
     }
-  }, [projects, customRooms, baseRooms, roomOrder, fieldLabels, materials, ceramicData, productPhotos, companyName, companyLogo, pdfFonts, firebaseSync, user]);
+  }, [projects, customRooms, baseRooms, roomOrder, fieldLabels, materials, ceramicData, productPhotos, companyName, companyLogo, pdfFonts, firebaseSync, user, viewingUserId, kayitDenemesi]);
+  useEffect(() => {
+    const kapanirken = e => {
+      if (!user || !firebaseSync || !firebaseEnabled) return;
+      if (viewingUserId || !initialLoadDoneRef.current) return;
+      if (sonHashRef.current && sonHashRef.current !== lastAppliedDataRef.current) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', kapanirken);
+    return () => window.removeEventListener('beforeunload', kapanirken);
+  }, [user, firebaseSync, viewingUserId]);
   useEffect(() => {
     if (!user || !firebaseEnabled || !db) return;
     let iptal = false;
@@ -3025,6 +3249,24 @@ function App() {
         });
         try {
           const firebaseData = await loadFromFirebase();
+          if (bulutYuklenemediRef.current) {
+            const degisti = tabanHashRef.current && sonHashRef.current !== tabanHashRef.current;
+            if (degisti && confirm('☁️ Buluta yeniden bağlanıldı.\n\n' + 'Bağlantı yokken bu bilgisayarda değişiklik yaptınız.\n\n' + 'TAMAM  → Bu bilgisayardaki veri buluta yazılsın (buluttaki daha yeni değişiklikler varsa silinir)\n' + 'İPTAL  → Buluttaki veri yüklensin (bu bilgisayarda yaptığınız değişiklikler silinir)')) {
+              bulutYuklenemediRef.current = false;
+              tabanHashRef.current = '';
+              lastAppliedDataRef.current = '';
+              initialLoadDoneRef.current = true;
+              setFirebaseStatus({
+                connected: true,
+                message: 'Yerel veri buluta yazılıyor...',
+                type: 'loading'
+              });
+              setKayitDenemesi(n => n + 1);
+              return;
+            }
+            bulutYuklenemediRef.current = false;
+            tabanHashRef.current = '';
+          }
           if (firebaseData) {
             let migratedProjects = null;
             if (firebaseData.projects) {
@@ -3069,7 +3311,10 @@ function App() {
                   roomOrder: firebaseData.roomOrder,
                   materials: firebaseData.materials,
                   ceramicData: firebaseData.ceramicData,
-                  productPhotos: Array.isArray(firebaseData.productPhotos) && firebaseData.productPhotos.length ? firebaseData.productPhotos : productPhotosToArray(productPhotos)
+                  productPhotos: Array.isArray(firebaseData.productPhotos) && firebaseData.productPhotos.length ? firebaseData.productPhotos : productPhotosToArray(productPhotos),
+                  companyName: firebaseData.companyName,
+                  companyLogo: firebaseData.companyLogo,
+                  pdfFonts: firebaseData.pdfFonts
                 });
                 console.log('✅ Migrate edilen veriler Firebase\'e kaydedildi');
               }
@@ -3178,9 +3423,15 @@ function App() {
           console.error('❌ Firebase veri yükleme hatası:', error);
           setFirebaseStatus({
             connected: false,
-            message: 'Firebase bağlantı hatası! Yerel veriler kullanılıyor.',
-            type: 'error'
+            type: 'error',
+            message: '⚠️ Buluta bağlanılamadı. Bu bilgisayardaki kopya gösteriliyor; değişiklikler buluta KAYDEDİLMİYOR. Yeniden deneniyor...'
           });
+          setTimeout(() => setYuklemeDenemesi(n => n + 1), 15000);
+          if (bulutYuklenemediRef.current) return;
+          bulutYuklenemediRef.current = true;
+          setTimeout(() => {
+            if (!tabanHashRef.current) tabanHashRef.current = sonHashRef.current;
+          }, 1500);
           const saved = localStorage.getItem('projects_data');
           if (saved) {
             const loaded = JSON.parse(saved);
@@ -3271,6 +3522,10 @@ function App() {
       }
     };
     loadData().finally(() => {
+      if (bulutYuklenemediRef.current) {
+        console.log('⛔ Bulut okunamadı, otomatik kayıt kapalı');
+        return;
+      }
       initialLoadDoneRef.current = true;
       console.log('✅ İlk yükleme tamamlandı, otomatik kayıt aktif');
     });
@@ -3291,10 +3546,14 @@ function App() {
       document.removeEventListener('keydown', handleEsc);
       document.removeEventListener('wheel', preventNumberScroll);
     };
-  }, [user, authLoading]);
+  }, [user, authLoading, yuklemeDenemesi]);
   useEffect(() => {
     const handleOnline = () => {
       console.log('🌐 İnternet bağlantısı geri geldi');
+      if (bulutYuklenemediRef.current) {
+        setYuklemeDenemesi(n => n + 1);
+        return;
+      }
       if (firebaseEnabled && user) {
         setFirebaseStatus({
           connected: true,
@@ -3332,6 +3591,7 @@ function App() {
   }, [firebaseEnabled, user]);
   useEffect(() => {
     if (!firebaseSync || !firebaseEnabled || !user) return;
+    if (viewingUserId) return;
     let isFirstLoad = true;
     let lastLocalUpdateTime = Date.now();
     const unsubscribe = setupFirebaseListener(data => {
@@ -3340,6 +3600,7 @@ function App() {
         lastLocalUpdateTime = data.lastUpdate?.toMillis() || Date.now();
         return;
       }
+      if (!initialLoadDoneRef.current) return;
       const firebaseTimestamp = data.lastUpdate?.toMillis() || Date.now();
       if (firebaseTimestamp > lastLocalUpdateTime + 3000) {
         const cleanData = JSON.parse(JSON.stringify(data));
@@ -3359,7 +3620,7 @@ function App() {
             ...cleanData.pdfFonts
           } : PDF_DEFAULT_FONTS
         });
-        if (incomingHash === lastAppliedDataRef.current) {
+        if (incomingHash === lastAppliedDataRef.current || kaydediliyorHashRef.current && incomingHash === kaydediliyorHashRef.current || incomingHash === sonHashRef.current) {
           console.log('⏭️ Gelen veri mevcut veriyle aynı, listener atlıyor');
           lastLocalUpdateTime = firebaseTimestamp;
           return;
@@ -3443,7 +3704,7 @@ function App() {
     return () => {
       if (unsubscribe) unsubscribe();
     };
-  }, [firebaseSync, user]);
+  }, [firebaseSync, user, viewingUserId]);
   useEffect(() => {
     if (authLoading) return;
     let needsMigration = false;
@@ -3636,13 +3897,18 @@ function App() {
       newProjects = liste;
     }
     setProjects(newProjects);
-    localStorage.setItem('projects_data', JSON.stringify(newProjects));
+    try {
+      localStorage.setItem('projects_data', JSON.stringify(newProjects));
+    } catch (e) {
+      console.error('❌ Yerel kayıt (projects_data):', e);
+    }
   };
   const updateApartments = newApts => {
     if (currentProject && currentProject.kilitli) {
       kilitUyar();
       return;
     }
+    const hedefPrjId = currentProject ? currentProject.id : currentPrj;
     console.log('🔄 updateApartments çağrıldı, yeni daire sayısı:', newApts.length);
     const freshApts = newApts.map(apt => ({
       ...apt,
@@ -3652,12 +3918,16 @@ function App() {
       }
     }));
     setProjects(prevProjects => {
-      const updated = prevProjects.map(p => p.id === currentPrj ? {
+      const updated = prevProjects.map(p => p.id === hedefPrjId ? {
         ...p,
         apartments: freshApts
       } : p);
       console.log('✅ Projects güncellendi');
-      localStorage.setItem('projects_data', JSON.stringify(updated));
+      try {
+        localStorage.setItem('projects_data', JSON.stringify(updated));
+      } catch (e) {
+        console.error('❌ Yerel kayıt (projects_data):', e);
+      }
       return updated;
     });
   };
@@ -3703,8 +3973,12 @@ function App() {
   };
   const guvenliKaydet = async () => {
     if (!(firebaseSync && firebaseEnabled && user)) return false;
+    if (!viewingUserId && !initialLoadDoneRef.current) {
+      sonKayitHatasi = 'Bulut verisi henüz yüklenemedi; eski veri buluttakinin üzerine yazılmasın diye kayıt yapılmadı.';
+      return false;
+    }
     const targetUserId = viewingUserId || user.uid;
-    lastAppliedDataRef.current = veriHashi({
+    const hash = veriHashi({
       projects,
       customRooms,
       baseRooms,
@@ -3717,7 +3991,8 @@ function App() {
       companyLogo,
       pdfFonts
     });
-    return await saveToFirebaseWithUserId(targetUserId, {
+    kaydediliyorHashRef.current = hash;
+    const ok = await saveToFirebaseWithUserId(targetUserId, {
       projects,
       customRooms,
       baseRooms,
@@ -3730,6 +4005,9 @@ function App() {
       companyLogo,
       pdfFonts
     });
+    if (kaydediliyorHashRef.current === hash) kaydediliyorHashRef.current = '';
+    if (ok && !viewingUserId) lastAppliedDataRef.current = hash;
+    return ok;
   };
   const guncellemeleriAl = async () => {
     if (!confirm('🔄 Yeni sürümü yükle\n\n' + '1) Verileriniz önce buluta kaydedilecek\n' + '2) Sayfa, tarayıcı önbelleği atlanarak yeniden açılacak\n\n' + '⚠️ Verileriniz SİLİNMEZ.\n\nDevam edilsin mi?')) return;
@@ -3751,7 +4029,8 @@ function App() {
       if (viewingUserId) {
         console.log('👑 Admin başka kullanıcı verisini kaydediyor:', viewingUserId.substring(0, 8) + '...');
       }
-      lastAppliedDataRef.current = veriHashi({
+      if (!viewingUserId && !initialLoadDoneRef.current && !confirm('⚠️ Bulut verisi açılışta yüklenemedi.\n\n' + 'Ekrandaki veri bu bilgisayardaki kopyadır ve buluttakinden ESKİ olabilir.\n' + 'Yine de buluta yazılsın mı? (Buluttaki daha yeni değişiklikler silinir)')) return;
+      const hash = veriHashi({
         projects,
         customRooms,
         baseRooms,
@@ -3764,6 +4043,7 @@ function App() {
         companyLogo,
         pdfFonts
       });
+      kaydediliyorHashRef.current = hash;
       const success = await saveToFirebaseWithUserId(targetUserId, {
         projects,
         customRooms,
@@ -3777,7 +4057,13 @@ function App() {
         companyLogo,
         pdfFonts
       });
+      if (kaydediliyorHashRef.current === hash) kaydediliyorHashRef.current = '';
       if (success) {
+        if (!viewingUserId) {
+          lastAppliedDataRef.current = hash;
+          bulutYuklenemediRef.current = false;
+          initialLoadDoneRef.current = true;
+        }
         const now = Date.now();
         setLastSyncTime(new Date(now));
         setFirebaseStatus({
@@ -3791,7 +4077,7 @@ function App() {
           alert('✅ Kaydedildi!\n\n☁️ Firebase: Başarılı');
         }
       } else {
-        alert('⚠️ Kayıt başarısız!\n\n☁️ Firebase bağlantı hatası');
+        alert('⚠️ Kayıt başarısız!\n\n' + (sonKayitHatasi || 'Firebase bağlantı hatası'));
       }
     } else {
       alert('⚠️ Firebase yapılandırılmamış!\n\nLütfen Firebase ayarlarını kontrol edin.');
@@ -4646,6 +4932,44 @@ function App() {
       return a;
     }));
   };
+  const mahalFotografiniDegistir = (prjId, aptId, roomId, degistir) => {
+    let uygulandi = false;
+    setProjects(prev => {
+      const yeni = prev.map(p => {
+        if (p.id !== prjId || p.kilitli) return p;
+        return {
+          ...p,
+          apartments: (p.apartments || []).map(a => {
+            if (a.id !== aptId) return a;
+            const data = a.data || {};
+            const oda = data[roomId] || {};
+            uygulandi = true;
+            return {
+              ...a,
+              data: {
+                ...data,
+                [roomId]: {
+                  ...oda,
+                  foto: degistir({
+                    ...(oda.foto || {})
+                  })
+                }
+              }
+            };
+          })
+        };
+      });
+      if (!uygulandi) return prev;
+      try {
+        localStorage.setItem('projects_data', JSON.stringify(yeni));
+      } catch (e) {
+        console.error('❌ Yerel kayıt:', e);
+      }
+      return yeni;
+    });
+    return uygulandi;
+  };
+  const sonrakiFotoAnahtari = foto => Object.keys(foto || {}).reduce((m, k) => Math.max(m, (parseInt(k, 10) || 0) + 1), 0);
   const uploadPhoto = async e => {
     if (projeKilitliMi) {
       e.target.value = '';
@@ -4658,6 +4982,9 @@ function App() {
       alert('Max 5MB!');
       return;
     }
+    const hedefPrj = currentProject ? currentProject.id : currentPrj;
+    const hedefApt = currentApt;
+    const hedefOda = currentRoom;
     const reader = new FileReader();
     reader.onload = async ev => {
       try {
@@ -4665,35 +4992,45 @@ function App() {
         const compressed = await compressImage(ev.target.result, 1200, 0.7);
         let photoURL = compressed;
         if (user && storage) {
-          const rd = getRoomData();
-          const photoIndex = Object.keys(rd.foto || {}).length;
-          photoURL = await uploadPhotoToStorage(compressed, user.uid, currentPrj, currentApt, currentRoom, photoIndex);
+          photoURL = await uploadPhotoToStorage(compressed, user.uid, hedefPrj, hedefApt, hedefOda, 0);
         }
-        const rd = getRoomData();
-        const photos = rd.foto || {};
-        updateField('foto', {
-          ...photos,
-          [Object.keys(photos).length]: photoURL
+        const ok = mahalFotografiniDegistir(hedefPrj, hedefApt, hedefOda, foto => {
+          if (Object.values(foto).includes(photoURL)) return foto;
+          return {
+            ...foto,
+            [sonrakiFotoAnahtari(foto)]: photoURL
+          };
         });
-        console.log('✅ Fotoğraf yüklendi:', photoURL.substring(0, 50) + '...');
         yuklemeBitir();
+        if (!ok) {
+          await deletePhotoFromStorage(photoURL);
+          alert('Fotoğraf eklenemedi: proje kilitli ya da daire bulunamadı.');
+          return;
+        }
+        console.log('✅ Fotoğraf yüklendi');
       } catch (error) {
         yuklemeBitir();
         console.error('❌ Fotoğraf yükleme hatası:', error);
-        alert('Fotoğraf yüklenemedi!');
+        alert('Fotoğraf yüklenemedi!\n\n' + (error && error.message || error));
       }
     };
     reader.readAsDataURL(file);
     e.target.value = '';
   };
   const delPhoto = async idx => {
-    const photos = {
-      ...getRoomData().foto
-    };
-    const photoURL = photos[idx];
+    if (projeKilitliMi) {
+      kilitUyar();
+      return;
+    }
+    if (!confirm('Bu fotoğraf silinsin mi?\n\nBu işlem geri alınamaz.')) return;
+    const hedefPrj = currentProject ? currentProject.id : currentPrj;
+    const photoURL = (getRoomData().foto || {})[idx];
+    const ok = mahalFotografiniDegistir(hedefPrj, currentApt, currentRoom, foto => {
+      delete foto[idx];
+      return foto;
+    });
+    if (!ok) return;
     await guvenliStorageSil(photoURL, 'Mahal fotoğrafı');
-    delete photos[idx];
-    updateField('foto', photos);
   };
   const addCategory = () => {
     if (!newCategoryName.trim()) {
@@ -4784,6 +5121,74 @@ function App() {
     renameProductPhotoCategory(oldName, newName);
     setEditingCategory(null);
     alert(`✅ "${oldName}" kategorisi "${newName}" olarak değiştirildi!`);
+  };
+  const secimleriYenidenAdlandir = (kat, kosul, degisim) => {
+    const alanlar = Object.keys(fieldLabels).filter(fk => fieldLabels[fk] && fieldLabels[fk].category === kat);
+    if (!alanlar.length) return 0;
+    const tire = x => x === undefined || x === null || x === '' ? '-' : x;
+    const uyuyor = v => v && typeof v === 'object' && (kosul.subgroup === undefined || tire(v.subgroup) === tire(kosul.subgroup)) && (kosul.subgroup2 === undefined || tire(v.subgroup2) === tire(kosul.subgroup2)) && (kosul.malzeme === undefined || v.malzeme === kosul.malzeme);
+    let sayi = 0;
+    const degistir = v => {
+      if (Array.isArray(v)) return v.map(degistir);
+      if (!uyuyor(v)) {
+        if (v && typeof v === 'object' && !('malzeme' in v) && !('subgroup' in v)) {
+          let ic = false;
+          const o = {};
+          Object.keys(v).forEach(k => {
+            o[k] = degistir(v[k]);
+            if (o[k] !== v[k]) ic = true;
+          });
+          return ic ? o : v;
+        }
+        return v;
+      }
+      sayi++;
+      return {
+        ...v,
+        ...degisim
+      };
+    };
+    const yeni = projects.map(p => {
+      if (p.kilitli) return p;
+      let pDegisti = false;
+      const apartments = (p.apartments || []).map(a => {
+        let aDegisti = false;
+        const data = {
+          ...(a.data || {})
+        };
+        Object.keys(data).forEach(roomId => {
+          const oda = data[roomId];
+          if (!oda || typeof oda !== 'object') return;
+          let odaYeni = null;
+          alanlar.forEach(fk => {
+            if (oda[fk] === undefined) return;
+            const d = degistir(oda[fk]);
+            if (d !== oda[fk]) {
+              odaYeni = odaYeni || {
+                ...oda
+              };
+              odaYeni[fk] = d;
+            }
+          });
+          if (odaYeni) {
+            data[roomId] = odaYeni;
+            aDegisti = true;
+          }
+        });
+        if (!aDegisti) return a;
+        pDegisti = true;
+        return {
+          ...a,
+          data
+        };
+      });
+      return pDegisti ? {
+        ...p,
+        apartments
+      } : p;
+    });
+    if (sayi > 0) updateProjects(yeni);
+    return sayi;
   };
   const deleteCategory = categoryName => {
     const usedInFields = Object.entries(fieldLabels).filter(([key, config]) => config.category === categoryName).map(([key, config]) => config.label);
@@ -6306,7 +6711,8 @@ function App() {
     }
     const baseName = sourceApt.name.replace(/\s*\d+\s*$/, '').trim() || 'Daire';
     const existingNumbers = apartments.map(a => {
-      const match = a.name.match(new RegExp(baseName + '\\s*(\\d+)'));
+      const kacisli = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = String(a.name || '').match(new RegExp('^' + kacisli + '\\s*(\\d+)\\s*$'));
       return match ? parseInt(match[1]) : 0;
     }).filter(n => n > 0);
     const maxNumber = existingNumbers.length > 0 ? Math.max(...existingNumbers) : 0;
@@ -6344,7 +6750,7 @@ function App() {
     }
     const conflicts = numbers.filter(num => existingNumbers.includes(num));
     if (conflicts.length > 0) {
-      if (!confirm(`⚠️ Aşağıdaki numaralar zaten mevcut:\n${conflicts.join(', ')}\n\nYine de devam edilsin mi? (Var olan daireler üzerine yazılacak!)`)) {
+      if (!confirm(`⚠️ Aşağıdaki numaralar zaten mevcut:\n${conflicts.join(', ')}\n\nYine de devam edilsin mi? (Var olan dairelere DOKUNULMAZ; aynı adla YENİ daireler eklenir)`)) {
         return;
       }
     }
@@ -7223,7 +7629,7 @@ function App() {
             };
           }
           const mevcutBaglantilar = new Set(Object.values(foto));
-          let idx = Object.keys(foto).length;
+          let idx = sonrakiFotoAnahtari(foto);
           urls.forEach(u => {
             if (mevcutBaglantilar.has(u)) return;
             foto[idx] = u;
@@ -7301,7 +7707,7 @@ function App() {
     if (!confirm(`⚠️ TEMİZLEME ONAYI\n\n` + `Daire sayısı: ${hedefler.length}\n` + `Temizlenecek alanlar: ${secilenAlanlar.length}\n` + (korunan.length > 0 ? `Korunacak alanlar: ${korunan.map(k => fieldLabels[k] && fieldLabels[k].label || k).join(', ')}\n` : '') + `\nSilinecek: ${kalemler.join(', ')}\n\n` + `✅ Mahaller, duvar sayıları ve duvar adları korunur.\n` + `❌ Bu işlem GERİ ALINAMAZ.\n\nDevam edilsin mi?`)) return;
     if (hedefler.length > 1 && hedefler.length === apartments.length) {
       const cevap = prompt(`SON ONAY\n\nProjedeki ${apartments.length} dairenin tamamı etkilenecek.\n\n` + `Onaylıyorsanız aşağıya TEMIZLE yazın:`);
-      if (!cevap || cevap.trim().toLocaleUpperCase('tr-TR') !== 'TEMIZLE') {
+      if (!cevap || cevap.trim().toLocaleUpperCase('tr-TR').replace(/İ/g, 'I') !== 'TEMIZLE') {
         alert('İşlem iptal edildi, hiçbir veri değiştirilmedi.');
         return;
       }
@@ -7505,38 +7911,47 @@ function App() {
   const adminCopyToUser = async () => {
     if (!adminCopySource || !adminCopyTarget) return;
     try {
-      const targetUserDoc = await db.collection('appData').doc(adminCopyTarget).get();
-      let targetData = targetUserDoc.exists ? targetUserDoc.data() : {
-        projects: []
-      };
-      if (!targetData.projects) targetData.projects = [];
-      if (adminCopySource.type === 'project') {
-        const newProject = {
-          ...adminCopySource.data,
-          id: Math.max(...targetData.projects.map(p => p.id), 0) + 1,
-          name: adminCopySource.data.name + ' (Kopya)'
+      const hedefRef = db.collection('appData').doc(adminCopyTarget);
+      const kaynakVeri = JSON.parse(JSON.stringify(adminCopySource.data));
+      let mesaj = '';
+      await db.runTransaction(async tx => {
+        const snap = await tx.get(hedefRef);
+        const targetData = snap.exists ? snap.data() : {
+          projects: []
         };
-        targetData.projects.push(newProject);
-        await db.collection('appData').doc(adminCopyTarget).set(targetData);
-        alert(`✅ Proje "${adminCopySource.data.name}" kullanıcıya kopyalandı!`);
-      } else if (adminCopySource.type === 'apartment') {
-        if (targetData.projects.length === 0) {
-          targetData.projects.push({
-            id: 1,
-            name: 'Proje 1',
-            apartments: []
+        const projeler = Array.isArray(targetData.projects) ? targetData.projects : [];
+        if (adminCopySource.type === 'project') {
+          projeler.push({
+            ...kaynakVeri,
+            id: Math.max(0, ...projeler.map(p => Number(p.id) || 0)) + 1,
+            name: kaynakVeri.name + ' (Kopya)'
           });
+          mesaj = `✅ Proje "${kaynakVeri.name}" kullanıcıya kopyalandı!`;
+        } else if (adminCopySource.type === 'apartment') {
+          if (projeler.length === 0) {
+            projeler.push({
+              id: 1,
+              name: 'Proje 1',
+              apartments: []
+            });
+          }
+          const hedefProje = projeler[0];
+          if (!Array.isArray(hedefProje.apartments)) hedefProje.apartments = [];
+          hedefProje.apartments.push({
+            ...kaynakVeri,
+            id: Math.max(0, ...hedefProje.apartments.map(a => Number(a.id) || 0)) + 1,
+            name: kaynakVeri.name + ' (Kopya)'
+          });
+          mesaj = `✅ Daire "${kaynakVeri.name}" kullanıcının ilk projesine kopyalandı!`;
         }
-        const targetProject = targetData.projects[0];
-        const newApt = {
-          ...adminCopySource.data,
-          id: Math.max(...targetProject.apartments.map(a => a.id), 0) + 1,
-          name: adminCopySource.data.name + ' (Kopya)'
-        };
-        targetProject.apartments.push(newApt);
-        await db.collection('appData').doc(adminCopyTarget).set(targetData);
-        alert(`✅ Daire "${adminCopySource.data.name}" kullanıcının ilk projesine kopyalandı!`);
-      }
+        tx.set(hedefRef, {
+          projects: stripUndefined(projeler),
+          lastUpdate: firebase.firestore.FieldValue.serverTimestamp()
+        }, {
+          merge: true
+        });
+      });
+      alert(mesaj + '\n\nNot: Kopyadaki fotoğraflar sizin depolama alanınızdaki dosyaları gösterir; ' + 'o dosyaları silerseniz kopyada da görünmez olur.');
       setShowAdminCopyModal(false);
       setAdminCopySource(null);
       setAdminCopyTarget(null);
@@ -8460,13 +8875,24 @@ function App() {
   };
   const tumStorageBaglantilari = () => {
     const liste = [];
+    const kullanilanAdlar = new Set();
     const ekle = (url, ad) => {
       if (typeof url !== 'string') return;
       if (!url.includes('firebasestorage')) return;
       if (liste.some(x => x.url === url)) return;
+      let benzersiz = ad;
+      if (kullanilanAdlar.has(benzersiz)) {
+        const nokta = ad.lastIndexOf('.');
+        const kok = nokta > 0 ? ad.slice(0, nokta) : ad;
+        const uzanti = nokta > 0 ? ad.slice(nokta) : '';
+        let n = 2;
+        while (kullanilanAdlar.has(`${kok}-${n}${uzanti}`)) n++;
+        benzersiz = `${kok}-${n}${uzanti}`;
+      }
+      kullanilanAdlar.add(benzersiz);
       liste.push({
         url,
-        ad
+        ad: benzersiz
       });
     };
     projects.forEach(p => (p.apartments || []).forEach(a => {
@@ -8498,8 +8924,8 @@ function App() {
     fieldLabels,
     materials,
     ceramicData,
-    roomOrder: JSON.parse(localStorage.getItem('room_order') || '[]'),
-    iconLibrary: JSON.parse(localStorage.getItem('icon_library') || '[]'),
+    roomOrder,
+    iconLibrary,
     productPhotos,
     companyName,
     companyLogo,
@@ -8539,8 +8965,12 @@ function App() {
         const sonuc = await storageDosyasiniIndir(url);
         if (sonuc.blob) {
           zip.file('dosyalar/' + ad, sonuc.blob);
-          harita.push({
-            url: sonuc.yeniUrl || url,
+          harita.push(sonuc.yeniUrl ? {
+            url,
+            yeniUrl: sonuc.yeniUrl,
+            dosya: ad
+          } : {
+            url,
             dosya: ad
           });
           if (sonuc.yeniUrl) tazelenenler[url] = sonuc.yeniUrl;
@@ -8572,7 +9002,7 @@ function App() {
       zip.file('dosya-haritasi.json', JSON.stringify(harita, null, 2));
       if (basarisiz.length) {
         zip.file('INDIRILEMEYENLER.txt', 'İNDİRİLEMEYEN DOSYALAR\n' + '======================\n\n' + 'SEBEP ÖZETİ:\n' + Object.entries(sebepSayaci).sort((a, b) => b[1] - a[1]).map(([s, n]) => `  ${n} dosya  →  ${s}`).join('\n') + '\n\nDETAY:\n\n' + basarisiz.map(b => `${b.ad}\n   sebep: ${b.sebep}\n   url  : ${b.url}`).join('\n\n') + '\n\n' + '"Dosya Storage\'da yok" yazanlar gerçekten silinmiş dosyalardır;\n' + 'bunlar geri getirilemez, ilgili ürün/mahal için görseli yeniden yükleyin.\n\n' + 'Bu ZIP içindeki GORSEL-LINKLERI.html dosyasını tarayıcıda açıp\n' + 'görselleri tek tek elle de indirebilirsiniz.');
-        const satirlar = dosyalar.map(d => `<li><a href="${d.url}" target="_blank" download>${d.ad}</a></li>`).join('\n');
+        const satirlar = dosyalar.map(d => `<li><a href="${htmlKacis(guvenliResimAdresi(d.url))}" target="_blank" rel="noopener" download>${htmlKacis(d.ad)}</a></li>`).join('\n');
         zip.file('GORSEL-LINKLERI.html', '<!doctype html><meta charset="utf-8">' + '<title>Görsel bağlantıları</title>' + '<style>body{font-family:sans-serif;padding:24px;line-height:1.8}' + 'a{color:#2563eb}</style>' + '<h2>Bulut görselleri (' + dosyalar.length + ' adet)</h2>' + '<p>Otomatik indirme başarısız olduysa bağlantılara sağ tıklayıp ' + '"Bağlantıyı farklı kaydet" diyebilirsiniz.</p><ol>' + satirlar + '</ol>');
       }
       setYedekDurumu({
@@ -8845,7 +9275,7 @@ function App() {
   };
   const baglantilariDegistir = (veri, harita) => {
     const donustur = v => {
-      if (typeof v === 'string') return harita[v] || v;
+      if (typeof v === 'string') return Object.prototype.hasOwnProperty.call(harita, v) ? harita[v] : v;
       if (Array.isArray(v)) return v.map(donustur);
       if (v && typeof v === 'object') {
         const o = {};
@@ -8858,6 +9288,110 @@ function App() {
     };
     return donustur(veri);
   };
+  const otomatikOnYedekIndir = () => {
+    try {
+      const v = guncelVeriRef.current;
+      const yedek = {
+        projects: v.projects,
+        customRooms: v.customRooms,
+        baseRooms: v.baseRooms,
+        fieldLabels: v.fieldLabels,
+        materials: v.materials,
+        roomOrder: v.roomOrder,
+        ceramicData: v.ceramicData,
+        productPhotos: v.productPhotos,
+        companyName: v.companyName,
+        companyLogo: v.companyLogo,
+        pdfFonts: v.pdfFonts,
+        iconLibrary,
+        exportDate: new Date().toISOString(),
+        version: '2.0'
+      };
+      const blob = new Blob([JSON.stringify(yedek)], {
+        type: 'application/json'
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'otomatik_on_yedek_' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return true;
+    } catch (e) {
+      console.error('❌ Otomatik ön yedek alınamadı:', e);
+      return false;
+    }
+  };
+  const yedekVerisiniUygula = y => {
+    const projeler = y.projects.map(p => ({
+      ...p,
+      apartments: migrateApartments(p.apartments)
+    }));
+    const yeni = {
+      projects: projeler,
+      customRooms: y.customRooms ? migrateRoomsData(y.customRooms) : undefined,
+      baseRooms: y.baseRooms ? migrateRoomsData(y.baseRooms) : undefined,
+      fieldLabels: y.fieldLabels,
+      materials: y.materials ? migrateMaterialsData(y.materials) : undefined,
+      ceramicData: y.ceramicData,
+      roomOrder: y.roomOrder,
+      iconLibrary: Array.isArray(y.iconLibrary) ? y.iconLibrary : undefined,
+      productPhotos: y.productPhotos ? productPhotosFromAny(y.productPhotos) : undefined,
+      companyName: typeof y.companyName === 'string' ? y.companyName : undefined,
+      companyLogo: typeof y.companyLogo === 'string' ? y.companyLogo : undefined,
+      pdfFonts: nesneMi(y.pdfFonts) ? {
+        ...PDF_DEFAULT_FONTS,
+        ...y.pdfFonts
+      } : undefined,
+      pdfColumnWidths: nesneMi(y.pdfColumnWidths) ? y.pdfColumnWidths : undefined
+    };
+    ReactDOM.unstable_batchedUpdates(() => {
+      setProjects(yeni.projects);
+      if (yeni.customRooms) setCustomRooms(yeni.customRooms);
+      if (yeni.baseRooms) setBaseRooms(yeni.baseRooms);
+      if (yeni.fieldLabels) setFieldLabels(yeni.fieldLabels);
+      if (yeni.materials) setMaterials(yeni.materials);
+      if (yeni.ceramicData) setCeramicData(yeni.ceramicData);
+      if (yeni.roomOrder) setRoomOrder(yeni.roomOrder);
+      if (yeni.iconLibrary) setIconLibrary(yeni.iconLibrary);
+      if (yeni.productPhotos) setProductPhotos(yeni.productPhotos);
+      if (yeni.companyName !== undefined) setCompanyName(yeni.companyName);
+      if (yeni.companyLogo !== undefined) setCompanyLogo(yeni.companyLogo);
+      if (yeni.pdfFonts) setPdfFonts(yeni.pdfFonts);
+      if (yeni.pdfColumnWidths) setPdfColumnWidths(yeni.pdfColumnWidths);
+      const ilk = projeler[0];
+      setCurrentPrj(ilk.id);
+      if (ilk.apartments[0]) setCurrentApt(ilk.apartments[0].id);
+    });
+    const yerel = {
+      projects_data: yeni.projects,
+      custom_rooms: yeni.customRooms,
+      base_rooms: yeni.baseRooms,
+      field_labels: yeni.fieldLabels,
+      material_database: yeni.materials,
+      ceramic_data: yeni.ceramicData,
+      room_order: yeni.roomOrder,
+      icon_library: yeni.iconLibrary,
+      product_photos: yeni.productPhotos,
+      pdf_font_sizes: yeni.pdfFonts,
+      pdf_column_widths: yeni.pdfColumnWidths
+    };
+    Object.entries(yerel).forEach(([k, v]) => {
+      if (v === undefined) return;
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+      } catch (e) {
+        console.error('❌ Yerel kayıt:', k, e);
+      }
+    });
+    try {
+      if (yeni.companyName !== undefined) localStorage.setItem('company_name', yeni.companyName);
+      if (yeni.companyLogo !== undefined) localStorage.setItem('company_logo', yeni.companyLogo);
+    } catch (e) {}
+    return yeni;
+  };
   const tamPaketGeriYukle = () => {
     if (typeof JSZip === 'undefined') {
       alert('⚠️ ZIP kütüphanesi yüklenemedi.');
@@ -8869,7 +9403,7 @@ function App() {
     input.onchange = async e => {
       const dosya = e.target.files && e.target.files[0];
       if (!dosya) return;
-      if (!confirm('⚠️ TAM PAKET GERİ YÜKLEME\n\n' + 'Mevcut TÜM verileriniz bu yedekle DEĞİŞTİRİLECEK.\n' + 'Görseller buluta yeniden yüklenecek.\n\n' + 'Bu işlem geri alınamaz. Devam edilsin mi?')) return;
+      if (!confirm('⚠️ TAM PAKET GERİ YÜKLEME\n\n' + 'Mevcut TÜM verileriniz bu yedekle DEĞİŞTİRİLECEK.\n' + 'Görseller buluta yeniden yüklenecek.\n\n' + 'Başlamadan önce mevcut verileriniz otomatik olarak bir JSON dosyasına indirilecek.\n\n' + 'Devam edilsin mi?')) return;
       setYedekDurumu({
         calisiyor: true,
         mesaj: 'ZIP okunuyor...',
@@ -8880,8 +9414,19 @@ function App() {
         const veriDosyasi = zip.file('veri.json');
         if (!veriDosyasi) throw new Error('Gecersiz paket: veri.json bulunamadi');
         const veri = JSON.parse(await veriDosyasi.async('string'));
+        const sorun = yedekVerisiniDogrula(veri);
+        if (sorun) throw new Error('Paketteki veri geçersiz: ' + sorun);
         const haritaDosyasi = zip.file('dosya-haritasi.json');
         const harita = haritaDosyasi ? JSON.parse(await haritaDosyasi.async('string')) : [];
+        if (!Array.isArray(harita)) throw new Error('Paketteki dosya haritası geçersiz');
+        if (!otomatikOnYedekIndir() && !confirm('⚠️ Mevcut verilerin otomatik yedeği alınamadı.\n\nYine de devam edilsin mi?')) {
+          setYedekDurumu({
+            calisiyor: false,
+            mesaj: '',
+            yuzde: 0
+          });
+          return;
+        }
         const urlHarita = {};
         const userId = auth && auth.currentUser ? auth.currentUser.uid : null;
         let yuklenen = 0,
@@ -8889,8 +9434,13 @@ function App() {
         for (let i = 0; i < harita.length; i++) {
           const {
             url,
+            yeniUrl: tazeUrl,
             dosya: ad
-          } = harita[i];
+          } = harita[i] || {};
+          if (typeof url !== 'string' || typeof ad !== 'string') {
+            atlanan++;
+            continue;
+          }
           setYedekDurumu({
             calisiyor: true,
             mesaj: `Görseller yükleniyor (${i + 1}/${harita.length})`,
@@ -8910,12 +9460,12 @@ function App() {
               rd.readAsDataURL(blob);
             });
             const yeniUrl = await uploadPhotoToStorage(base64, userId, 'geriyukleme', Date.now(), i, i);
-            if (yeniUrl && yeniUrl !== base64) {
+            if (typeof yeniUrl === 'string' && yeniUrl.startsWith('http')) {
               urlHarita[url] = yeniUrl;
+              if (typeof tazeUrl === 'string') urlHarita[tazeUrl] = yeniUrl;
               yuklenen++;
             } else {
-              urlHarita[url] = base64;
-              yuklenen++;
+              atlanan++;
             }
           } catch (err) {
             console.error('❌ Görsel yüklenemedi:', ad, err);
@@ -8928,65 +9478,13 @@ function App() {
           yuzde: 100
         });
         const y = baglantilariDegistir(veri, urlHarita);
-        if (y.projects) {
-          setProjects(y.projects);
-          localStorage.setItem('projects_data', JSON.stringify(y.projects));
-        }
-        if (y.customRooms) {
-          setCustomRooms(y.customRooms);
-          localStorage.setItem('custom_rooms', JSON.stringify(y.customRooms));
-        }
-        if (y.baseRooms) {
-          setBaseRooms(y.baseRooms);
-          localStorage.setItem('base_rooms', JSON.stringify(y.baseRooms));
-        }
-        if (y.fieldLabels) {
-          setFieldLabels(y.fieldLabels);
-          localStorage.setItem('field_labels', JSON.stringify(y.fieldLabels));
-        }
-        if (y.materials) {
-          setMaterials(y.materials);
-          localStorage.setItem('material_database', JSON.stringify(y.materials));
-        }
-        if (y.ceramicData) {
-          setCeramicData(y.ceramicData);
-          localStorage.setItem('ceramic_data', JSON.stringify(y.ceramicData));
-        }
-        if (y.roomOrder) {
-          setRoomOrder(y.roomOrder);
-          localStorage.setItem('room_order', JSON.stringify(y.roomOrder));
-        }
-        if (y.iconLibrary) localStorage.setItem('icon_library', JSON.stringify(y.iconLibrary));
-        if (y.productPhotos) {
-          const ph = productPhotosFromAny(y.productPhotos);
-          setProductPhotos(ph);
-          localStorage.setItem('product_photos', JSON.stringify(ph));
-        }
-        if (typeof y.companyName === 'string') {
-          setCompanyName(y.companyName);
-          localStorage.setItem('company_name', y.companyName);
-        }
-        if (typeof y.companyLogo === 'string') {
-          setCompanyLogo(y.companyLogo);
-          localStorage.setItem('company_logo', y.companyLogo);
-        }
-        if (y.pdfFonts) {
-          setPdfFonts({
-            ...PDF_DEFAULT_FONTS,
-            ...y.pdfFonts
-          });
-          localStorage.setItem('pdf_font_sizes', JSON.stringify(y.pdfFonts));
-        }
-        if (y.pdfColumnWidths) {
-          setPdfColumnWidths(y.pdfColumnWidths);
-          localStorage.setItem('pdf_column_widths', JSON.stringify(y.pdfColumnWidths));
-        }
+        yedekVerisiniUygula(y);
         setYedekDurumu({
           calisiyor: false,
           mesaj: '',
           yuzde: 0
         });
-        alert(`✅ Geri yükleme tamamlandi!\n\n` + `📦 ${yuklenen} görsel yüklendi` + (atlanan ? `\n⚠️ ${atlanan} görsel atlandı` : '') + `\n\nKalıcı olması için "Kaydet"e basın.`);
+        alert(`✅ Geri yükleme tamamlandi!\n\n` + `📦 ${yuklenen} görsel yüklendi` + (atlanan ? `\n⚠️ ${atlanan} görsel atlandı (veride eski bağlantısı kaldı)` : '') + `\n\nVeriler birkaç saniye içinde buluta otomatik kaydedilecek.`);
       } catch (err) {
         setYedekDurumu({
           calisiyor: false,
@@ -9006,10 +9504,13 @@ function App() {
       baseRooms: baseRooms,
       fieldLabels: fieldLabels,
       materials: materials,
-      roomOrder: JSON.parse(localStorage.getItem('room_order') || '[]'),
-      ceramicData: JSON.parse(localStorage.getItem('ceramic_data') || '[]'),
+      roomOrder: roomOrder,
+      ceramicData: ceramicData,
       productPhotos: productPhotos,
-      iconLibrary: JSON.parse(localStorage.getItem('icon_library') || '[]'),
+      iconLibrary: iconLibrary,
+      companyName: companyName,
+      companyLogo: companyLogo,
+      pdfFonts: pdfFonts,
       exportDate: new Date().toISOString(),
       version: '2.0'
     };
@@ -9036,45 +9537,20 @@ function App() {
       reader.onload = ev => {
         try {
           const imported = JSON.parse(ev.target.result);
-          if (!imported.projects || !Array.isArray(imported.projects)) {
-            alert('Gecersiz dosya formati!');
+          const sorun = yedekVerisiniDogrula(imported);
+          if (sorun) {
+            alert('❌ Geçersiz yedek dosyası!\n\n' + sorun);
             return;
           }
-          if (confirm('Mevcut veriler silinecek ve yukleyeceginiz veriler ile degistirilecek. Devam etmek istiyor musunuz?\n\n(Oneri: Once mevcut verilerinizi yedegin disa aktarin)')) {
-            const migratedProjects = (imported.projects || []).map(project => ({
-              ...project,
-              apartments: migrateApartments(project.apartments)
-            }));
-            setProjects(migratedProjects);
-            setCustomRooms(migrateRoomsData(imported.customRooms || []));
-            setBaseRooms(migrateRoomsData(imported.baseRooms || DEFAULT_ROOMS));
-            setFieldLabels(imported.fieldLabels || DEFAULT_FIELD_LABELS);
-            setMaterials(imported.materials || DEFAULT_MATERIALS);
-            localStorage.setItem('projects_data', JSON.stringify(imported.projects));
-            localStorage.setItem('custom_rooms', JSON.stringify(imported.customRooms || []));
-            localStorage.setItem('base_rooms', JSON.stringify(imported.baseRooms || DEFAULT_ROOMS));
-            localStorage.setItem('field_labels', JSON.stringify(imported.fieldLabels || DEFAULT_FIELD_LABELS));
-            localStorage.setItem('material_database', JSON.stringify(imported.materials || DEFAULT_MATERIALS));
-            if (imported.roomOrder) {
-              localStorage.setItem('room_order', JSON.stringify(imported.roomOrder));
-            }
-            if (imported.ceramicData) {
-              localStorage.setItem('ceramic_data', JSON.stringify(imported.ceramicData));
-            }
-            if (imported.productPhotos) {
-              const impPhotos = productPhotosFromAny(imported.productPhotos);
-              setProductPhotos(impPhotos);
-              localStorage.setItem('product_photos', JSON.stringify(impPhotos));
-            }
-            if (imported.iconLibrary) {
-              localStorage.setItem('icon_library', JSON.stringify(imported.iconLibrary));
-            }
-            if (imported.projects[0]) {
-              setCurrentPrj(imported.projects[0].id);
-              if (imported.projects[0].apartments[0]) {
-                setCurrentApt(imported.projects[0].apartments[0].id);
-              }
-            }
+          if (confirm('Mevcut veriler silinecek ve yukleyeceginiz veriler ile degistirilecek. Devam etmek istiyor musunuz?\n\nBaşlamadan önce mevcut verileriniz otomatik olarak bir JSON dosyasına indirilecek.')) {
+            if (!otomatikOnYedekIndir() && !confirm('⚠️ Mevcut verilerin otomatik yedeği alınamadı.\n\nYine de devam edilsin mi?')) return;
+            yedekVerisiniUygula({
+              ...imported,
+              customRooms: imported.customRooms || [],
+              baseRooms: imported.baseRooms || DEFAULT_ROOMS,
+              fieldLabels: imported.fieldLabels || DEFAULT_FIELD_LABELS,
+              materials: imported.materials || DEFAULT_MATERIALS
+            });
             let message = '✅ Veriler başarıyla yüklendi!\n\n';
             message += '📊 Proje sayısı: ' + imported.projects.length + '\n';
             message += '🏠 Özel mekan sayısı: ' + (imported.customRooms?.length || 0) + '\n';
@@ -9749,30 +10225,37 @@ function App() {
             alert('⚠️ Geçersiz malzeme veri tabanı dosyası!');
             return;
           }
+          if (!nesneMi(imported.materials) || imported.ceramicData !== undefined && !(nesneMi(imported.ceramicData) && Array.isArray(imported.ceramicData.items || [])) || imported.fieldLabels !== undefined && !nesneMi(imported.fieldLabels)) {
+            alert('⚠️ Malzeme veri tabanı dosyası bozuk!');
+            return;
+          }
           if (confirm('Mevcut malzeme veri tabanı, seramik verileri ve iconlar silinecek ve yüklenecek veriler ile değiştirilecek. Devam etmek istiyor musunuz?')) {
-            setMaterials(imported.materials);
-            localStorage.setItem('material_database', JSON.stringify(imported.materials));
-            if (imported.ceramicData) {
-              localStorage.setItem('ceramic_data', JSON.stringify(imported.ceramicData));
-            }
-            if (imported.productPhotos) {
-              const impPhotos = productPhotosFromAny(imported.productPhotos);
-              setProductPhotos(impPhotos);
-              localStorage.setItem('product_photos', JSON.stringify(impPhotos));
-            }
-            if (imported.iconLibrary) {
-              localStorage.setItem('icon_library', JSON.stringify(imported.iconLibrary));
-            }
-            if (imported.fieldLabels) {
-              setFieldLabels(imported.fieldLabels);
-              localStorage.setItem('field_labels', JSON.stringify(imported.fieldLabels));
-            }
+            const yeniMat = migrateMaterialsData(imported.materials);
+            const yerelYaz = (k, v) => {
+              try {
+                localStorage.setItem(k, JSON.stringify(v));
+              } catch (e) {
+                console.error('❌ Yerel kayıt:', k, e);
+              }
+            };
+            ReactDOM.unstable_batchedUpdates(() => {
+              setMaterials(yeniMat);
+              if (imported.ceramicData) setCeramicData(imported.ceramicData);
+              if (imported.productPhotos) setProductPhotos(productPhotosFromAny(imported.productPhotos));
+              if (Array.isArray(imported.iconLibrary)) setIconLibrary(imported.iconLibrary);
+              if (imported.fieldLabels) setFieldLabels(imported.fieldLabels);
+            });
+            yerelYaz('material_database', yeniMat);
+            if (imported.ceramicData) yerelYaz('ceramic_data', imported.ceramicData);
+            if (imported.productPhotos) yerelYaz('product_photos', productPhotosFromAny(imported.productPhotos));
+            if (Array.isArray(imported.iconLibrary)) yerelYaz('icon_library', imported.iconLibrary);
+            if (imported.fieldLabels) yerelYaz('field_labels', imported.fieldLabels);
             let message = '✅ Malzeme veri tabanı başarıyla yüklendi!\n\n';
             message += '📦 Kategori sayısı: ' + Object.keys(imported.materials).length + '\n';
-            if (imported.ceramicData?.length) message += '🏺 Seramik sayısı: ' + imported.ceramicData.length + '\n';
+            if (imported.ceramicData?.items?.length) message += '🏺 Seramik sayısı: ' + imported.ceramicData.items.length + '\n';
             if (imported.iconLibrary?.length) message += '🎨 Icon sayısı: ' + imported.iconLibrary.length;
+            message += '\n\nDeğişiklikler birkaç saniye içinde buluta otomatik kaydedilecek.';
             alert(message);
-            window.location.reload();
           }
         } catch (err) {
           alert('❌ Dosya okunamadı! Hata: ' + err.message);
@@ -9820,26 +10303,42 @@ function App() {
             alert('⚠️ Geçersiz sistem ayarları dosyası!');
             return;
           }
+          if (!nesneMi(imported.fieldLabels) || imported.customRooms !== undefined && !Array.isArray(imported.customRooms) || imported.baseRooms !== undefined && !Array.isArray(imported.baseRooms) || imported.roomOrder !== undefined && !Array.isArray(imported.roomOrder)) {
+            alert('⚠️ Sistem ayarları dosyası bozuk!');
+            return;
+          }
           if (confirm('Mevcut sistem ayarları silinecek ve yüklenecek ayarlar ile değiştirilecek. Devam etmek istiyor musunuz?')) {
-            setCustomRooms(migrateRoomsData(imported.customRooms || []));
-            setBaseRooms(migrateRoomsData(imported.baseRooms || DEFAULT_ROOMS));
-            setFieldLabels(imported.fieldLabels || DEFAULT_FIELD_LABELS);
-            localStorage.setItem('custom_rooms', JSON.stringify(imported.customRooms || []));
-            localStorage.setItem('base_rooms', JSON.stringify(imported.baseRooms || DEFAULT_ROOMS));
-            localStorage.setItem('field_labels', JSON.stringify(imported.fieldLabels || DEFAULT_FIELD_LABELS));
-            if (imported.roomOrder) {
-              localStorage.setItem('room_order', JSON.stringify(imported.roomOrder));
-            }
-            if (imported.theme) {
-              setTheme(imported.theme);
-              localStorage.setItem('theme', imported.theme);
-              localStorage.setItem('theme_updated', new Date().toISOString());
+            const yeniCustom = migrateRoomsData(imported.customRooms || []);
+            const yeniBase = migrateRoomsData(imported.baseRooms || DEFAULT_ROOMS);
+            const yerelYaz = (k, v) => {
+              try {
+                localStorage.setItem(k, JSON.stringify(v));
+              } catch (e) {
+                console.error('❌ Yerel kayıt:', k, e);
+              }
+            };
+            ReactDOM.unstable_batchedUpdates(() => {
+              setCustomRooms(yeniCustom);
+              setBaseRooms(yeniBase);
+              setFieldLabels(imported.fieldLabels);
+              if (imported.roomOrder) setRoomOrder(imported.roomOrder);
+              if (imported.theme === 'dark' || imported.theme === 'light') setTheme(imported.theme);
+            });
+            yerelYaz('custom_rooms', yeniCustom);
+            yerelYaz('base_rooms', yeniBase);
+            yerelYaz('field_labels', imported.fieldLabels);
+            if (imported.roomOrder) yerelYaz('room_order', imported.roomOrder);
+            if (imported.theme === 'dark' || imported.theme === 'light') {
+              try {
+                localStorage.setItem('theme', imported.theme);
+                localStorage.setItem('theme_updated', new Date().toISOString());
+              } catch (e) {}
             }
             let message = '✅ Sistem ayarları başarıyla yüklendi!\n\n';
             message += '🏠 Özel mekan sayısı: ' + (imported.customRooms?.length || 0) + '\n';
             message += '📋 Alan tanımı sayısı: ' + Object.keys(imported.fieldLabels).length;
+            message += '\n\nDeğişiklikler birkaç saniye içinde buluta otomatik kaydedilecek.';
             alert(message);
-            window.location.reload();
           }
         } catch (err) {
           alert('❌ Dosya okunamadı! Hata: ' + err.message);
@@ -10026,23 +10525,35 @@ function App() {
   });
   const gorselleriHemenKaydet = async guncelHaritalar => {
     if (!(firebaseSync && firebaseEnabled && user && db)) return;
+    if (viewingUserIdRef.current || !initialLoadDoneRef.current) return;
+    const v = guncelVeriRef.current;
+    const hash = veriHashi({
+      ...v,
+      productPhotos: guncelHaritalar
+    });
+    kaydediliyorHashRef.current = hash;
     try {
-      await saveToFirebase({
-        projects,
-        customRooms,
-        baseRooms,
-        roomOrder,
-        fieldLabels,
-        materials,
-        ceramicData,
+      const ok = await saveToFirebase({
+        projects: v.projects,
+        customRooms: v.customRooms,
+        baseRooms: v.baseRooms,
+        roomOrder: v.roomOrder,
+        fieldLabels: v.fieldLabels,
+        materials: v.materials,
+        ceramicData: v.ceramicData,
         productPhotos: productPhotosToArray(guncelHaritalar),
-        companyName,
-        companyLogo,
-        pdfFonts
+        companyName: v.companyName,
+        companyLogo: v.companyLogo,
+        pdfFonts: v.pdfFonts
       });
-      console.log('☁️ Ürün görseli bağlantıları hemen buluta yazıldı');
+      if (ok) {
+        lastAppliedDataRef.current = hash;
+        console.log('☁️ Ürün görseli bağlantıları hemen buluta yazıldı');
+      }
     } catch (e) {
       console.error('❌ Görsel bağlantısı buluta yazılamadı:', e);
+    } finally {
+      if (kaydediliyorHashRef.current === hash) kaydediliyorHashRef.current = '';
     }
   };
   const urunGorseliAl = async (productKey, kaynak, baslik, sonrakiKey) => {
@@ -10690,6 +11201,7 @@ function App() {
     const apt = getApt();
     const proj = getProject();
     const photoSize = prompt('Fotograf boyutu:\n1=Kucuk(200px) 2=Orta(300px) 3=Buyuk(400px) 4=CokBuyuk(500px)', '3');
+    if (photoSize === null) return;
     const size = {
       '1': 200,
       '2': 300,
@@ -10697,24 +11209,29 @@ function App() {
       '4': 500
     }[photoSize] || 400;
     const withPhotos = pdfShowProductPhotos;
-    const F = {
+    const F = {};
+    Object.entries({
       ...PDF_DEFAULT_FONTS,
       ...(pdfFonts || {})
-    };
+    }).forEach(([k, v]) => {
+      const n = Number(v);
+      F[k] = Number.isFinite(n) ? n : Number(PDF_DEFAULT_FONTS[k]) || 0;
+    });
+    const e = htmlKacis;
     const baseKeys = ['col1', 'col2', 'col3', 'col4', 'col5', 'col6'];
     const w = {};
     if (withPhotos) {
       baseKeys.forEach(k => {
-        w[k] = pdfColumnWidths[k];
+        w[k] = Number(pdfColumnWidths[k]) || 0;
       });
-      w.col7 = pdfColumnWidths.col7 !== undefined ? pdfColumnWidths.col7 : 16;
+      w.col7 = pdfColumnWidths.col7 !== undefined ? Number(pdfColumnWidths.col7) || 0 : 16;
     } else {
       const baseTotal = baseKeys.reduce((a, k) => a + (pdfColumnWidths[k] || 0), 0) || 100;
       baseKeys.forEach(k => {
         w[k] = Math.round((pdfColumnWidths[k] || 0) * 100 / baseTotal);
       });
     }
-    let html = '<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><title>' + proj.name + ' - ' + apt.name + '</title><style>';
+    let html = '<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><title>' + e(proj.name) + ' - ' + e(apt.name) + '</title><style>';
     html += "body{font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2937;margin:34px 38px;-webkit-print-color-adjust:exact;print-color-adjust:exact}";
     html += 'h1{text-align:center;font-size:' + F.formBaslik + 'px;font-weight:700;letter-spacing:3px;text-transform:uppercase;color:#0f172a;margin:0 0 6px}';
     html += '.alt-baslik{text-align:center;color:#475569;font-size:' + F.altBaslik + 'px;margin:0 0 30px;line-height:1.7}';
@@ -10770,12 +11287,12 @@ function App() {
     html += '<button class="print-btn" onclick="window.print()">Yazdır / PDF</button>';
     if (companyLogo || companyName) {
       html += '<div class="antet">';
-      if (companyLogo) html += '<img src="' + companyLogo + '" alt="">';
-      if (companyName) html += '<div class="firma">' + companyName + '</div>';
+      if (guvenliResimAdresi(companyLogo)) html += '<img src="' + e(guvenliResimAdresi(companyLogo)) + '" alt="">';
+      if (companyName) html += '<div class="firma">' + e(companyName) + '</div>';
       html += '</div>';
     }
     html += '<h1>Malzeme Onay Formu</h1>';
-    html += '<div class="alt-baslik"><strong>' + proj.name + '</strong> &nbsp;·&nbsp; ' + apt.name + '<br>' + new Date().toLocaleDateString('tr-TR', {
+    html += '<div class="alt-baslik"><strong>' + e(proj.name) + '</strong> &nbsp;·&nbsp; ' + e(apt.name) + '<br>' + new Date().toLocaleDateString('tr-TR', {
       day: 'numeric',
       month: 'long',
       year: 'numeric'
@@ -10784,10 +11301,10 @@ function App() {
     let photosMissing = 0;
     const photoCell = (cat, subgroup, subgroup2, malzeme) => {
       if (!withPhotos) return '';
-      const url = getProductPhoto(cat, subgroup, subgroup2, malzeme);
+      const url = guvenliResimAdresi(getProductPhoto(cat, subgroup, subgroup2, malzeme));
       if (url) {
         photosFound++;
-        return '<td class="urun-gorsel"><div class="g-kutu"><img src="' + url + '" alt=""></div></td>';
+        return '<td class="urun-gorsel"><div class="g-kutu"><img src="' + e(url) + '" alt=""></div></td>';
       }
       photosMissing++;
       return '<td class="urun-gorsel"><div class="g-bos">' + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" ' + 'stroke-linecap="round" stroke-linejoin="round">' + '<rect x="3" y="4" width="18" height="16" rx="2"></rect>' + '<circle cx="8.5" cy="9.5" r="1.5"></circle>' + '<path d="M21 16l-5-5-4 4-2-2-7 7"></path>' + '<path d="M3 3l18 18"></path>' + '</svg><span>Görsel yok</span></div></td>';
@@ -10798,9 +11315,9 @@ function App() {
       const kolonSayisi = withPhotos ? 7 : 6;
       const kolonGenislikleri = withPhotos ? [w.col1, w.col2, w.col3, w.col4, w.col5, w.col6, w.col7] : [w.col1, w.col2, w.col3, w.col4, w.col5, w.col6];
       html += '<table>';
-      html += '<colgroup>' + kolonGenislikleri.map(g => '<col style="width:' + g + '%">').join('') + '</colgroup>';
+      html += '<colgroup>' + kolonGenislikleri.map(g => '<col style="width:' + (Number(g) || 0) + '%">').join('') + '</colgroup>';
       html += '<thead>';
-      html += '<tr class="mahal-basligi"><td colspan="' + kolonSayisi + '">' + room.name + '</td></tr>';
+      html += '<tr class="mahal-basligi"><td colspan="' + kolonSayisi + '">' + e(room.name) + '</td></tr>';
       html += '<tr><th>Tür</th><th>Alt Grup</th><th>Tip</th><th>Malzeme</th><th>Miktar</th><th>Birim</th>' + (withPhotos ? '<th>Görsel</th>' : '') + '</tr>';
       html += '</thead><tbody>';
       room.fields.forEach(f => {
@@ -10850,19 +11367,19 @@ function App() {
           wallGroups.forEach(g => {
             const etiket = wallGroupLabel(g.walls);
             const miktarStr = g.miktarVar ? String(Math.round(g.toplam * 100) / 100).replace('.', ',') : '-';
-            html += '<tr><td>' + etiket + '</td><td>' + g.subgroup + '</td><td>' + g.subgroup2 + '</td><td>' + g.malzeme + '</td><td>' + miktarStr + '</td><td>' + (fc.unit || '-') + '</td>' + photoCell(fc.category, g.subgroup, g.subgroup2, g.malzeme) + '</tr>';
+            html += '<tr><td>' + e(etiket) + '</td><td>' + e(g.subgroup) + '</td><td>' + e(g.subgroup2) + '</td><td>' + e(g.malzeme) + '</td><td>' + e(miktarStr) + '</td><td>' + e(fc.unit || '-') + '</td>' + photoCell(fc.category, g.subgroup, g.subgroup2, g.malzeme) + '</tr>';
           });
         } else if (rd[f] && rd[f].malzeme) {
           const subgroup = rd[f].subgroup || '-';
           const subgroup2 = rd[f].subgroup2 || '-';
-          html += '<tr><td>' + fc.label + '</td><td>' + subgroup + '</td><td>' + subgroup2 + '</td><td>' + rd[f].malzeme + '</td><td>' + (rd[f].miktar || '-') + '</td><td>' + (fc.unit || '-') + '</td>' + photoCell(fc.category, subgroup, subgroup2, rd[f].malzeme) + '</tr>';
+          html += '<tr><td>' + e(fc.label) + '</td><td>' + e(subgroup) + '</td><td>' + e(subgroup2) + '</td><td>' + e(rd[f].malzeme) + '</td><td>' + e(rd[f].miktar || '-') + '</td><td>' + e(fc.unit || '-') + '</td>' + photoCell(fc.category, subgroup, subgroup2, rd[f].malzeme) + '</tr>';
         }
       });
       html += '</tbody></table>';
       if (rd.foto && Object.keys(rd.foto).length > 0) {
-        html += '<div class="foto-baslik">' + room.name + ' — Fotoğraflar</div><div class="photo-grid">';
+        html += '<div class="foto-baslik">' + e(room.name) + ' — Fotoğraflar</div><div class="photo-grid">';
         Object.values(rd.foto).forEach((p, i) => {
-          if (p) html += '<div class="photo-item"><img src="' + p + '"><div>Fotoğraf ' + (i + 1) + '</div></div>';
+          if (guvenliResimAdresi(p)) html += '<div class="photo-item"><img src="' + e(guvenliResimAdresi(p)) + '"><div>Fotoğraf ' + (i + 1) + '</div></div>';
         });
         html += '</div>';
       }
@@ -10872,7 +11389,7 @@ function App() {
     if (notMetni || notSatiri > 0) {
       html += '<div class="not-alani"><h2>Notlar</h2>';
       if (notMetni) {
-        html += '<div class="not-yazili">' + notMetni.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</div>';
+        html += '<div class="not-yazili">' + e(notMetni) + '</div>';
       }
       for (let i = 0; i < notSatiri; i++) html += '<div class="not-satir"></div>';
       html += '</div>';
@@ -10884,10 +11401,14 @@ function App() {
     html += '<tr><td class="kutu"></td><td class="kutu"></td><td class="kutu"></td></tr>';
     html += '</table>';
     if (companyName) {
-      html += '<div class="imza-firma">' + companyName + '</div>';
+      html += '<div class="imza-firma">' + e(companyName) + '</div>';
     }
     html += '</div></body></html>';
     const win = window.open('', '_blank');
+    if (!win) {
+      alert('⚠️ Form penceresi açılamadı.\n\nTarayıcı açılır pencereyi engelledi; adres çubuğundaki uyarıdan bu siteye izin verin.');
+      return;
+    }
     win.document.write(html);
     win.document.close();
     if (withPhotos && photosMissing > 0) {
@@ -12673,31 +13194,73 @@ function App() {
     className: `mt-2 flex items-center gap-2 text-xs ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'}`
   }, React.createElement("button", {
     onClick: () => {
-      const newMat = {
-        ...materials
-      };
+      const newMat = JSON.parse(JSON.stringify(materials));
       const currentValue = newMat[cat].useSubGroup2 || false;
       if (!currentValue) {
         if (confirm(`"${cat}" kategorisi için Alt Grup 2 özelliğini aktif etmek istiyor musunuz?\n\n✅ Aktif olunca:\n- Malzeme girişinde 4 kademe olacak (Kategori → Alt Grup → Tip → Malzeme)\n- Her alt grup için tipler tanımlayabilirsiniz\n\nÖrnek: Granit → Mat / Parlak`)) {
-          newMat[cat].useSubGroup2 = true;
+          const eski = JSON.parse(JSON.stringify(newMat[cat]));
+          const kaynakGruplar = eski.subGroups && typeof eski.subGroups === 'object' ? eski.subGroups : Object.fromEntries(Object.entries(eski).filter(([k]) => k !== 'useSubGroup2' && k !== 'subGroups'));
           const subGroups = {};
-          Object.keys(newMat[cat]).forEach(key => {
-            if (key !== 'useSubGroup2' && key !== 'subGroups') {
-              const items = Array.isArray(newMat[cat][key]) ? newMat[cat][key] : newMat[cat][key].items || [];
-              subGroups[key] = {
-                subGroup2s: ['Genel'],
-                items: {
-                  'Genel': items
-                }
-              };
-            }
+          Object.keys(kaynakGruplar).forEach(key => {
+            const g = kaynakGruplar[key];
+            const items = Array.isArray(g) ? g : Array.isArray(g && g.items) ? g.items : [];
+            subGroups[key] = {
+              subGroup2s: ['Genel'],
+              items: {
+                'Genel': [...items]
+              }
+            };
           });
-          newMat[cat].subGroups = subGroups;
-          Object.keys(newMat[cat]).forEach(key => {
-            if (key !== 'useSubGroup2' && key !== 'subGroups') {
-              delete newMat[cat][key];
-            }
+          newMat[cat] = {
+            useSubGroup2: true,
+            subGroups
+          };
+          saveProductPhotos(next => {
+            Object.keys(next).forEach(k => {
+              const [c, sg, sg2, ...ad] = k.split('|');
+              if (c === cat && sg2 === '-' && subGroups[sg]) {
+                const yeniK = makeProductKey(c, sg, 'Genel', ad.join('|'));
+                if (!next[yeniK]) next[yeniK] = next[k];
+                delete next[k];
+              }
+            });
+            return next;
           });
+          const kategoriAlanlari = Object.keys(fieldLabels).filter(fk => fieldLabels[fk] && fieldLabels[fk].category === cat);
+          if (kategoriAlanlari.length) {
+            updateProjects(projects.map(p => ({
+              ...p,
+              apartments: (p.apartments || []).map(a => {
+                let degisti = false;
+                const data = {
+                  ...(a.data || {})
+                };
+                Object.keys(data).forEach(roomId => {
+                  const oda = data[roomId];
+                  if (!oda || typeof oda !== 'object') return;
+                  kategoriAlanlari.forEach(fk => {
+                    const v = oda[fk];
+                    if (v && typeof v === 'object' && !Array.isArray(v) && v.subgroup && !v.subgroup2 && subGroups[v.subgroup]) {
+                      if (!degisti) degisti = true;
+                      data[roomId] = {
+                        ...data[roomId],
+                        [fk]: {
+                          ...v,
+                          subgroup2: 'Genel'
+                        }
+                      };
+                    }
+                  });
+                });
+                return degisti ? {
+                  ...a,
+                  data
+                } : a;
+              })
+            })), {
+              sistem: true
+            });
+          }
           setMaterials(newMat);
           localStorage.setItem('material_database', JSON.stringify(newMat));
           alert('✅ Alt Grup 2 aktif edildi!\n\nArtık her alt grup için tipler ekleyebilirsiniz.');
@@ -12723,6 +13286,17 @@ function App() {
             useSubGroup2: false,
             subGroups: oldFormat
           };
+          saveProductPhotos(next => {
+            Object.keys(next).forEach(k => {
+              const [c, sg, sg2, ...ad] = k.split('|');
+              if (c === cat && sg2 && sg2 !== '-') {
+                const yeniK = makeProductKey(c, sg, '-', ad.join('|'));
+                if (!next[yeniK]) next[yeniK] = next[k];
+                delete next[k];
+              }
+            });
+            return next;
+          });
           setMaterials(newMat);
           localStorage.setItem('material_database', JSON.stringify(newMat));
           alert('✅ Alt Grup 2 kapatıldı!\n\nMalzemeler eski yapıya döndürüldü.');
@@ -12762,18 +13336,9 @@ function App() {
   })), "Excel'den İçe Aktar"), React.createElement("button", {
     onClick: () => {
       const newName = prompt('Yeni kategori adı:', cat);
-      if (newName && newName.trim() && newName !== cat) {
-        if (materials[newName.trim()]) {
-          alert('Bu kategori adı zaten mevcut!');
-          return;
-        }
-        const newMat = {
-          ...materials
-        };
-        newMat[newName.trim()] = newMat[cat];
-        delete newMat[cat];
-        setMaterials(newMat);
-        localStorage.setItem('material_database', JSON.stringify(newMat));
+      if (newName && newName.trim() && newName.trim() !== cat) {
+        renameCategory(cat, newName.trim());
+        if (activeDBTab === cat) setActiveDBTab(newName.trim());
       }
     },
     className: "px-3 py-2 bg-gradient-to-r from-yellow-500 to-amber-500 text-white rounded-lg text-sm font-semibold hover:from-yellow-600 hover:to-amber-600 shadow-md hover:shadow-lg transition-all flex items-center gap-1",
@@ -12861,14 +13426,16 @@ function App() {
             alert('Bu alt grup adı zaten mevcut!');
             return;
           }
-          const newMat = {
-            ...materials
-          };
-          newMat[cat].subGroups[newName.trim()] = newMat[cat].subGroups[subgroup];
-          delete newMat[cat].subGroups[subgroup];
+          const newMat = JSON.parse(JSON.stringify(materials));
+          newMat[cat].subGroups = Object.fromEntries(Object.entries(newMat[cat].subGroups).map(([k, v]) => [k === subgroup ? newName.trim() : k, v]));
           setMaterials(newMat);
           localStorage.setItem('material_database', JSON.stringify(newMat));
           renameProductPhotoSubGroup(cat, subgroup, newName.trim());
+          secimleriYenidenAdlandir(cat, {
+            subgroup
+          }, {
+            subgroup: newName.trim()
+          });
         }
       },
       className: "px-3 py-1.5 bg-gradient-to-r from-yellow-400 to-amber-400 text-white rounded-lg text-sm font-semibold hover:from-yellow-500 hover:to-amber-500 shadow-sm hover:shadow-md transition-all flex items-center gap-1",
@@ -13001,16 +13568,25 @@ function App() {
         }, React.createElement("button", {
           onClick: () => {
             const newName = prompt('Yeni malzeme adı:', m);
-            if (newName && newName.trim() && newName !== m) {
-              const newMat = {
-                ...materials
-              };
-              const idx = newMat[cat].subGroups[subgroup].items.indexOf(m);
+            if (newName && newName.trim() && newName.trim() !== m) {
+              const newMat = JSON.parse(JSON.stringify(materials));
+              const liste = newMat[cat].subGroups[subgroup].items;
+              if (liste.includes(newName.trim())) {
+                alert('Bu malzeme adı bu listede zaten var!');
+                return;
+              }
+              const idx = liste.indexOf(m);
               if (idx !== -1) {
-                newMat[cat].subGroups[subgroup].items[idx] = newName.trim();
+                liste[idx] = newName.trim();
                 setMaterials(newMat);
                 localStorage.setItem('material_database', JSON.stringify(newMat));
                 renameProductPhotoKey(makeProductKey(cat, subgroup, '-', m), makeProductKey(cat, subgroup, '-', newName.trim()));
+                secimleriYenidenAdlandir(cat, {
+                  subgroup,
+                  malzeme: m
+                }, {
+                  malzeme: newName.trim()
+                });
               }
             }
           },
@@ -13089,10 +13665,8 @@ function App() {
         }))), React.createElement("button", {
           onClick: () => {
             const newName = prompt('Yeni tip adı:', subGroup2);
-            if (newName && newName.trim() && newName !== subGroup2) {
-              const newMat = {
-                ...materials
-              };
+            if (newName && newName.trim() && newName.trim() !== subGroup2) {
+              const newMat = JSON.parse(JSON.stringify(materials));
               const sg = newMat[cat].subGroups[subgroup];
               if (sg.subGroup2s.includes(newName.trim())) {
                 alert('Bu tip adı zaten mevcut!');
@@ -13107,6 +13681,12 @@ function App() {
               setMaterials(newMat);
               localStorage.setItem('material_database', JSON.stringify(newMat));
               renameProductPhotoSubGroup2(cat, subgroup, subGroup2, newName.trim());
+              secimleriYenidenAdlandir(cat, {
+                subgroup,
+                subgroup2: subGroup2
+              }, {
+                subgroup2: newName.trim()
+              });
             }
           },
           className: "px-2 py-1 bg-gradient-to-r from-yellow-400 to-amber-400 text-white rounded text-xs font-semibold hover:from-yellow-500 hover:to-amber-500 shadow-sm transition-all",
@@ -13237,17 +13817,26 @@ function App() {
         }, React.createElement("button", {
           onClick: () => {
             const newName = prompt('Yeni malzeme adı:', material);
-            if (newName && newName.trim() && newName !== material) {
-              const newMat = {
-                ...materials
-              };
+            if (newName && newName.trim() && newName.trim() !== material) {
+              const newMat = JSON.parse(JSON.stringify(materials));
               const items = newMat[cat].subGroups[subgroup].items[subGroup2];
+              if (items.includes(newName.trim())) {
+                alert('Bu malzeme adı bu listede zaten var!');
+                return;
+              }
               const idx = items.indexOf(material);
               if (idx !== -1) {
                 items[idx] = newName.trim();
                 setMaterials(newMat);
                 localStorage.setItem('material_database', JSON.stringify(newMat));
                 renameProductPhotoKey(makeProductKey(cat, subgroup, subGroup2, material), makeProductKey(cat, subgroup, subGroup2, newName.trim()));
+                secimleriYenidenAdlandir(cat, {
+                  subgroup,
+                  subgroup2: subGroup2,
+                  malzeme: material
+                }, {
+                  malzeme: newName.trim()
+                });
               }
             }
           },
@@ -13404,16 +13993,23 @@ function App() {
   }, React.createElement("button", {
     onClick: () => {
       const newName = prompt('Yeni malzeme adı:', m);
-      if (newName && newName.trim() && newName !== m) {
-        const newMat = {
-          ...materials
-        };
+      if (newName && newName.trim() && newName.trim() !== m) {
+        const newMat = JSON.parse(JSON.stringify(materials));
+        if (newMat[cat].includes(newName.trim())) {
+          alert('Bu malzeme adı bu listede zaten var!');
+          return;
+        }
         const index = newMat[cat].indexOf(m);
         if (index !== -1) {
           newMat[cat][index] = newName.trim();
           setMaterials(newMat);
           localStorage.setItem('material_database', JSON.stringify(newMat));
           renameProductPhotoKey(makeProductKey(cat, '-', '-', m), makeProductKey(cat, '-', '-', newName.trim()));
+          secimleriYenidenAdlandir(cat, {
+            malzeme: m
+          }, {
+            malzeme: newName.trim()
+          });
         }
       }
     },
@@ -14467,16 +15063,25 @@ function App() {
   })(), showTumNotlar && (() => {
     const koyu = theme === 'dark';
     const ara = notAra.toLocaleLowerCase('tr-TR').trim();
-    const liste = tumNotlar.filter(n => {
-      const dolu = !!n.not.trim();
-      if (notSuzgec === 'dolu' && !dolu) return false;
-      if (notSuzgec === 'bos' && dolu) return false;
-      if (ara) {
-        const metin = (n.daire + ' ' + n.proje + ' ' + n.not).toLocaleLowerCase('tr-TR');
-        if (!metin.includes(ara)) return false;
-      }
-      return true;
-    });
+    const satirId = n => n.projectId + '|' + n.aptId;
+    const suzgecAnahtari = notSuzgec + '|' + ara + '|' + (notTumProjeler ? 'tum' : currentPrj) + '|' + tumNotlar.length;
+    if (notGorunurRef.current.anahtar !== suzgecAnahtari) {
+      const uyan = tumNotlar.filter(n => {
+        const dolu = !!n.not.trim();
+        if (notSuzgec === 'dolu' && !dolu) return false;
+        if (notSuzgec === 'bos' && dolu) return false;
+        if (ara) {
+          const metin = (n.daire + ' ' + n.proje + ' ' + n.not).toLocaleLowerCase('tr-TR');
+          if (!metin.includes(ara)) return false;
+        }
+        return true;
+      });
+      notGorunurRef.current = {
+        anahtar: suzgecAnahtari,
+        idler: new Set(uyan.map(satirId))
+      };
+    }
+    const liste = tumNotlar.filter(n => notGorunurRef.current.idler.has(satirId(n)));
     const notluSayi = tumNotlar.filter(n => n.not.trim()).length;
     const suzgecler = [{
       id: 'dolu',
@@ -16573,9 +17178,30 @@ function App() {
   }, React.createElement("h4", {
     className: `font-semibold ${theme === 'dark' ? 'text-white' : 'text-gray-800'}`
   }, "Projeler:"), React.createElement("button", {
-    onClick: () => {
-      const userData = allUsersData[u.userId];
+    onClick: async () => {
+      let userData;
+      try {
+        const snap = await db.collection('appData').doc(u.userId).get({
+          source: 'server'
+        });
+        if (!snap.exists) {
+          alert('Bu kullanıcının bulutta kaydı yok.');
+          return;
+        }
+        userData = JSON.parse(JSON.stringify(snap.data()));
+      } catch (e) {
+        alert('❌ Kullanıcı verisi okunamadı:\n' + kayitHatasiniAcikla(e));
+        return;
+      }
       if (userData.projects) {
+        if (!viewingUserId) {
+          if (initialLoadDoneRef.current && sonHashRef.current !== lastAppliedDataRef.current) {
+            const ok = await guvenliKaydet();
+            if (!ok && !confirm('⚠️ Kendi verileriniz buluta kaydedilemedi:\n' + sonKayitHatasi + '\n\nYine de devam edilsin mi?')) return;
+          }
+          adminYereliniYedekle();
+        }
+        setViewingUserId(u.userId);
         const migratedProjects = userData.projects.map(project => ({
           ...project,
           apartments: migrateApartments(project.apartments)
@@ -16585,8 +17211,19 @@ function App() {
         setBaseRooms(migrateRoomsData(userData.baseRooms || DEFAULT_ROOMS));
         setRoomOrder(userData.roomOrder || []);
         setFieldLabels(userData.fieldLabels || DEFAULT_FIELD_LABELS);
-        setMaterials(userData.materials || DEFAULT_MATERIALS);
-        setViewingUserId(u.userId);
+        setMaterials(userData.materials ? migrateMaterialsData(userData.materials) : DEFAULT_MATERIALS);
+        setCeramicData(userData.ceramicData || {
+          series: [],
+          sizes: [],
+          items: []
+        });
+        setProductPhotos(productPhotosFromAny(userData.productPhotos || []));
+        setCompanyName(typeof userData.companyName === 'string' ? userData.companyName : '');
+        setCompanyLogo(typeof userData.companyLogo === 'string' ? userData.companyLogo : '');
+        setPdfFonts({
+          ...PDF_DEFAULT_FONTS,
+          ...(userData.pdfFonts || {})
+        });
         if (userData.projects.length > 0) {
           setCurrentPrj(userData.projects[0].id);
           if (userData.projects[0].apartments?.length > 0) {
@@ -17632,7 +18269,13 @@ function App() {
   })), "Dosya Boyutu: ", archive.size))), React.createElement("div", {
     className: "flex flex-col gap-2"
   }, React.createElement("button", {
-    onClick: () => restoreProject(archive),
+    onClick: () => restoreProject(archive, {
+      projects,
+      updateProjects,
+      setCurrentPrj,
+      setCurrentApt,
+      setShowArchiveModal
+    }),
     className: "px-4 py-2 bg-gradient-to-r from-green-500 to-emerald-600 text-white rounded-lg font-semibold hover:from-green-600 hover:to-emerald-700 transition-all flex items-center gap-2",
     title: "Projeyi geri yükle"
   }, React.createElement("svg", {
@@ -17660,7 +18303,9 @@ function App() {
     strokeWidth: "2",
     d: "M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"
   })), "İndir"), React.createElement("button", {
-    onClick: () => deleteArchive(archive),
+    onClick: () => deleteArchive(archive, {
+      setArchivedProjects
+    }),
     className: "px-4 py-2 bg-red-500 text-white rounded-lg font-semibold hover:bg-red-600 transition-all flex items-center gap-2",
     title: "Arşivi sil"
   }, React.createElement("svg", {
@@ -17857,6 +18502,10 @@ function App() {
         editable: true,
         deletable: true
       }));
+      if (projeKilitliMi) {
+        kilitUyar();
+        return;
+      }
       const newId = Math.max(...apartments.map(a => a.id), 0) + 1;
       updateApartments([...apartments, {
         id: newId,
@@ -18001,20 +18650,12 @@ function App() {
         return;
       }
       console.log('📤 Icon yükleniyor...');
-      if (selectedFieldForIcon) {
-        const oldIcon = fieldLabels[selectedFieldForIcon]?.icon;
-        if (oldIcon && oldIcon.startsWith('http') && oldIcon.includes('firebasestorage')) {
-          await guvenliStorageSil(oldIcon, 'İkon');
-          console.log('🗑️ Eski field icon silindi');
+      const eskiIkon = selectedFieldForIcon ? fieldLabels[selectedFieldForIcon]?.icon : allRooms.find(r => r.id === selectedRoomForIcon)?.customIcon;
+      const eskiIkonuSil = async () => {
+        if (eskiIkon && eskiIkon.startsWith('http') && eskiIkon.includes('firebasestorage')) {
+          await guvenliStorageSil(eskiIkon, 'İkon');
         }
-      } else if (selectedRoomForIcon) {
-        const room = allRooms.find(r => r.id === selectedRoomForIcon);
-        const oldIcon = room?.customIcon;
-        if (oldIcon && oldIcon.startsWith('http') && oldIcon.includes('firebasestorage')) {
-          await guvenliStorageSil(oldIcon, 'İkon');
-          console.log('🗑️ Eski room icon silindi');
-        }
-      }
+      };
       const reader = new FileReader();
       reader.onload = async event => {
         const base64Image = event.target.result;
@@ -18028,13 +18669,18 @@ function App() {
             }
           } catch (error) {
             console.error('Storage yükleme hatası:', error);
+            alert('❌ İkon buluta yüklenemedi.\n\n' + (error && error.message || error));
+            e.target.value = '';
+            return;
           }
         }
         const addToLibraryCheckbox = document.getElementById('addToLibraryCheckbox');
+        let kutuphaneyeEklendi = false;
         if (addToLibraryCheckbox && addToLibraryCheckbox.checked) {
           const iconName = prompt('Icon için bir isim girin:', file.name.replace(/\.[^/.]+$/, ''));
           if (iconName) {
             await addIconToLibrary(iconURL, iconName);
+            kutuphaneyeEklendi = true;
             alert('✅ Icon kütüphaneye eklendi!');
           }
         }
@@ -18048,6 +18694,7 @@ function App() {
           };
           setFieldLabels(updated);
           localStorage.setItem('field_labels', JSON.stringify(updated));
+          await eskiIkonuSil();
           setShowIconPicker(false);
           setSelectedFieldForIcon(null);
           e.target.value = '';
@@ -18057,7 +18704,14 @@ function App() {
         if (!room) return;
         if (!ikonuKapsamaUygula(selectedRoomForIcon, {
           customIcon: iconURL
-        })) return;
+        })) {
+          if (iconURL !== base64Image && !kutuphaneyeEklendi) {
+            await deletePhotoFromStorage(iconURL);
+          }
+          e.target.value = '';
+          return;
+        }
+        await eskiIkonuSil();
         setShowIconPicker(false);
         setSelectedRoomForIcon(null);
         e.target.value = '';
@@ -18214,34 +18868,9 @@ function App() {
     d: "M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"
   })), "ADMIN"), viewingUserId && React.createElement("button", {
     onClick: async () => {
-      if (confirm('Kendi verilerinize dönmek istiyor musunuz?\n\nKaydedilmemiş değişiklikler kaybolacak!')) {
-        setViewingUserId(null);
-        const data = await loadFromFirebase();
-        if (data) {
-          const defaultProjects = [{
-            id: 1,
-            name: 'Proje 1',
-            apartments: [{
-              id: 1,
-              name: 'Daire 1',
-              data: {},
-              wallCount: {},
-              hiddenRooms: [],
-              customRooms: JSON.parse(JSON.stringify(APARTMENT_TEMPLATES['2+1']))
-            }]
-          }];
-          const migratedProjects = (data.projects || defaultProjects).map(project => ({
-            ...project,
-            apartments: migrateApartments(project.apartments)
-          }));
-          setProjects(migratedProjects);
-          setCustomRooms(migrateRoomsData(data.customRooms || []));
-          setBaseRooms(migrateRoomsData(data.baseRooms || DEFAULT_ROOMS));
-          setRoomOrder(data.roomOrder || []);
-          setFieldLabels(data.fieldLabels || DEFAULT_FIELD_LABELS);
-          setMaterials(data.materials || DEFAULT_MATERIALS);
-        }
-        alert('✅ Kendi verilerinize döndünüz!');
+      if (confirm('Kendi verilerinize dönmek istiyor musunuz?\n\nBu kullanıcı için "Kaydet"e basmadığınız değişiklikler kaybolacak!')) {
+        adminYereliniGeriYukle();
+        window.location.reload();
       }
     },
     className: "px-3 py-1 bg-blue-600 text-white text-xs font-bold rounded-full shadow-lg hover:bg-blue-700 transition-colors flex items-center gap-1"
@@ -18316,6 +18945,10 @@ function App() {
     onClick: async () => {
       if (confirm('Çıkış yapmak istediğinize emin misiniz?')) {
         if (user && firebaseEnabled) {
+          if (!viewingUserId && initialLoadDoneRef.current && sonHashRef.current !== lastAppliedDataRef.current) {
+            const ok = await guvenliKaydet();
+            if (!ok && !confirm('⚠️ Son değişiklikleriniz buluta kaydedilemedi:\n' + sonKayitHatasi + '\n\nYine de çıkış yapılsın mı?')) return;
+          }
           await signOut();
         } else {
           window.location.reload();
@@ -18590,7 +19223,7 @@ function App() {
   }, React.createElement("button", {
     onClick: async () => {
       setShowArchiveDropdown(false);
-      await saveProjectToFirebase();
+      await save();
     },
     className: `w-full px-4 py-3 text-left flex items-center gap-3 transition-colors ${theme === 'dark' ? 'hover:bg-gray-700 text-gray-200' : 'hover:bg-gray-50 text-gray-800'}`
   }, React.createElement("div", {
@@ -18620,7 +19253,7 @@ function App() {
       const exportData = {
         project: project,
         exportedAt: Date.now(),
-        exportedBy: auth?.currentUser?.email || 'local',
+        exportedBy: auth?.currentUser ? 'bulut' : 'local',
         version: '1.0'
       };
       const blob = new Blob([JSON.stringify(exportData, null, 2)], {
@@ -18669,18 +19302,25 @@ function App() {
         try {
           const text = await file.text();
           const data = JSON.parse(text);
-          if (!data.project) {
-            alert('❌ Geçersiz proje dosyası!');
+          const sorun = !data || !data.project ? 'Dosyada proje yok.' : projeyiDogrula({
+            id: 0,
+            ...data.project
+          }, 0);
+          if (sorun) {
+            alert('❌ Geçersiz proje dosyası!\n\n' + sorun);
             return;
           }
-          const newId = Math.max(...projects.map(p => p.id), 0) + 1;
-          data.project.id = newId;
-          data.project.name = data.project.name + ' (Yüklendi)';
-          const updatedProjects = [...projects, data.project];
-          updateProjects(updatedProjects);
+          const newId = Math.max(0, ...projects.map(p => Number(p.id) || 0)) + 1;
+          const yeniProje = {
+            ...data.project,
+            id: newId,
+            name: String(data.project.name || 'Proje') + ' (Yüklendi)',
+            apartments: migrateApartments(data.project.apartments)
+          };
+          updateProjects([...projects, yeniProje]);
           setCurrentPrj(newId);
-          if (data.project.apartments[0]) {
-            setCurrentApt(data.project.apartments[0].id);
+          if (yeniProje.apartments[0]) {
+            setCurrentApt(yeniProje.apartments[0].id);
           }
           alert(`✅ "${data.project.name}" başarıyla yüklendi!`);
         } catch (error) {
@@ -18776,7 +19416,10 @@ function App() {
     onClick: () => {
       setShowArchiveDropdown(false);
       setShowArchiveModal(true);
-      loadArchivedProjects();
+      loadArchivedProjects({
+        setLoadingArchives,
+        setArchivedProjects
+      });
     },
     className: `w-full px-4 py-3 text-left flex items-center gap-3 transition-colors ${theme === 'dark' ? 'hover:bg-gray-700 text-gray-200' : 'hover:bg-gray-50 text-gray-800'}`
   }, React.createElement("div", {
