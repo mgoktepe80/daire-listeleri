@@ -741,18 +741,197 @@ const OnayFormu = (() => {
             '<button type="button" class="arac-yazdir" onclick="window.print()">Yazdır / PDF</button></div>';
     };
 
-    // ---- BETİK: seçimleri uygular ve hatırlar (yalnız sınıf ve localStorage) ----
-    const betik = () => '<script>(function(){' +
-        'var G=' + JSON.stringify(GORUNUMLER) + ',B=' + JSON.stringify(Object.keys(FOTO_BOYUTLARI)) + ',g="kurumsal",b="buyuk";' +
-        'try { var sg=localStorage.getItem("pdf_gorunum"),sb=localStorage.getItem("pdf_foto_boyutu"); if(G.indexOf(sg)>=0)g=sg; if(B.indexOf(sb)>=0)b=sb; } catch(e){}' +
-        'function kaydet(k,v){ try { localStorage.setItem(k,v); } catch(e){} }' +
-        'function uygula(){ document.body.className="g-"+g+" foto-"+b;' +
-        'var d=document.querySelectorAll("[data-gorunum]"); for(var i=0;i<d.length;i++){ d[i].setAttribute("aria-pressed", d[i].getAttribute("data-gorunum")===g?"true":"false"); }' +
-        'var s=document.getElementById("foto-boyutu"); if(s) s.value=b; }' +
-        'document.addEventListener("click",function(e){ var t=e.target.closest?e.target.closest("[data-gorunum]"):null; if(!t)return; g=t.getAttribute("data-gorunum"); kaydet("pdf_gorunum",g); uygula(); });' +
-        'var s=document.getElementById("foto-boyutu"); if(s) s.addEventListener("change",function(){ if(B.indexOf(s.value)>=0){ b=s.value; kaydet("pdf_foto_boyutu",b); uygula(); } });' +
-        // "<\/" yazımı: modül sayfaya gömüldüğünde kapanış etiketi sayfanın kendi betiğini kapatmasın
-        'uygula();})();<\/script>';
+    // ---- BETİK: form penceresinde çalışır (metni toString ile belgeye yazılır; dışarıdaki hiçbir şeye dayanmaz) ----
+    // 1) Seçimleri uygular ve hatırlar (yalnız sınıf ve localStorage).
+    // 2) Sayfalama: sayfa bölmeyi tarayıcıya bırakmaz (Safari tablo başlığını her sayfada tekrarlamıyor).
+    //    Seçili görünümü sabit genişlikte A4 kâğıtlara böler; taşan mahalin başlığı yeni kâğıtta
+    //    "devam" işaretiyle tekrar yazılır; her kâğıdın altında "Sayfa N / M" vardır.
+    //    Hata olursa sayfalama kalkar, form eski (tek akış) düzeniyle görünür.
+    function formBetigi(c) {
+        var G = c.G, B = c.B, g = 'kurumsal', b = 'buyuk';
+        try {
+            var sg = localStorage.getItem('pdf_gorunum'), sb = localStorage.getItem('pdf_foto_boyutu');
+            if (G.indexOf(sg) >= 0) g = sg;
+            if (B.indexOf(sb) >= 0) b = sb;
+        } catch (e) { /* localStorage yoksa varsayılanlar */ }
+        function kaydet(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* yazılamazsa hatırlanmaz */ } }
+        var hedef = document.getElementById('kagitlar');
+
+        function mmPiksel(n) {
+            var d = document.createElement('div');
+            d.style.cssText = 'position:absolute;visibility:hidden;width:1px;height:' + n + 'mm';
+            document.body.appendChild(d);
+            var h = d.getBoundingClientRect().height;
+            document.body.removeChild(d);
+            return h;
+        }
+        function devamIsareti(bas) {
+            var h = bas.querySelector('h2') || bas.querySelector('.t-mahal th');
+            if (!h) return;
+            var s = document.createElement('span');
+            s.className = 'devam';
+            s.textContent = 'devam';
+            h.appendChild(s);
+        }
+
+        function sayfala() {
+            if (!hedef) return;
+            var kaynak = document.querySelector('.kaynak .gorunum-' + g);
+            if (!kaynak) return;
+            document.body.classList.add('sayfali');
+            hedef.innerHTML = '';
+            var BUTCE = mmPiksel(c.yukseklik);
+            var kagitlar = [], ic = null;
+            function yeniKagit() {
+                var k = document.createElement('div');
+                k.className = 'kagit';
+                ic = document.createElement('div');
+                ic.className = 'kagit-ic';
+                k.appendChild(ic);
+                var alt = document.createElement('div');
+                alt.className = 'kagit-alt';
+                k.appendChild(alt);
+                hedef.appendChild(k);
+                kagitlar.push(k);
+            }
+            function tasti() { return ic.getBoundingClientRect().height > BUTCE + 0.5; }
+            // Bölünmeyen blok: sığmazsa yeni kâğıda (kâğıt boşsa olduğu gibi kalır)
+            function blok(el) {
+                var n = el.cloneNode(true);
+                ic.appendChild(n);
+                if (tasti() && ic.children.length > 1) {
+                    ic.removeChild(n);
+                    yeniKagit();
+                    ic.appendChild(n);
+                }
+            }
+            // Mahal tablosu: satır satır yerleşir; taşınca yeni kâğıtta başlığıyla (thead) devam eder.
+            // Başlık kâğıdın dibinde tek başına kalmaz: hiç satırı sığmayan tablo bütünüyle yeni kâğıda geçer.
+            function tablo(sarmal, tbl) {
+                var yerlesen = 0, cur = null;
+                function yeniTablo() {
+                    var t = tbl.cloneNode(false);
+                    var cg = tbl.querySelector('colgroup');
+                    if (cg) t.appendChild(cg.cloneNode(true));
+                    if (tbl.tHead) {
+                        var th = tbl.tHead.cloneNode(true);
+                        if (yerlesen > 0) devamIsareti(th);
+                        t.appendChild(th);
+                    }
+                    var tb = document.createElement('tbody');
+                    t.appendChild(tb);
+                    var kap = t;
+                    if (sarmal) { kap = sarmal.cloneNode(false); kap.appendChild(t); }
+                    ic.appendChild(kap);
+                    cur = { kap: kap, tb: tb, bos: true };
+                }
+                function yerlestir(ekle, cikar) {
+                    ekle();
+                    if (tasti()) {
+                        cikar();
+                        if (cur.bos) {
+                            ic.removeChild(cur.kap);
+                            if (ic.children.length) yeniKagit();
+                        } else {
+                            yeniKagit();
+                        }
+                        yeniTablo();
+                        ekle();
+                    }
+                    cur.bos = false;
+                    yerlesen++;
+                }
+                yeniTablo();
+                var govdeler = tbl.tBodies;
+                for (var i = 0; i < govdeler.length; i++) {
+                    var satirlar = govdeler[i].rows;
+                    for (var j = 0; j < satirlar.length; j++) {
+                        var r = satirlar[j];
+                        var izgara = r.querySelector('.foto-izgara');
+                        if (!izgara) {
+                            (function (n) {
+                                yerlestir(function () { cur.tb.appendChild(n); }, function () { cur.tb.removeChild(n); });
+                            })(r.cloneNode(true));
+                            continue;
+                        }
+                        // Fotoğraf satırı: fotoğraflar tek tek yerleşir
+                        var fotoSatir = null, fotoIzgara = null;
+                        var fotolar = izgara.children;
+                        for (var k = 0; k < fotolar.length; k++) {
+                            (function (n, sablon) {
+                                yerlestir(function () {
+                                    if (!fotoSatir || fotoSatir.parentNode !== cur.tb) {
+                                        fotoSatir = sablon.cloneNode(true);
+                                        fotoIzgara = fotoSatir.querySelector('.foto-izgara');
+                                        fotoIzgara.innerHTML = '';
+                                        cur.tb.appendChild(fotoSatir);
+                                    }
+                                    fotoIzgara.appendChild(n);
+                                }, function () {
+                                    fotoIzgara.removeChild(n);
+                                    if (!fotoIzgara.children.length) { cur.tb.removeChild(fotoSatir); fotoSatir = null; }
+                                });
+                            })(fotolar[k].cloneNode(true), r);
+                        }
+                    }
+                }
+            }
+
+            try {
+                yeniKagit();
+                var parcalar = kaynak.children;
+                for (var i = 0; i < parcalar.length; i++) {
+                    var p = parcalar[i];
+                    var t = p.tagName === 'TABLE' ? p
+                        : (p.children.length === 1 && p.firstElementChild.tagName === 'TABLE' ? p.firstElementChild : null);
+                    if (t) tablo(t === p ? null : p, t); else blok(p);
+                }
+                var ortak = document.querySelector('.kaynak .ortak');
+                if (ortak) blok(ortak);
+                for (var s = 0; s < kagitlar.length; s++) {
+                    var alt = kagitlar[s].lastChild;
+                    var sol = document.createElement('span');
+                    sol.textContent = document.title;
+                    var sag = document.createElement('span');
+                    sag.textContent = 'Sayfa ' + (s + 1) + ' / ' + kagitlar.length;
+                    alt.appendChild(sol);
+                    alt.appendChild(sag);
+                }
+            } catch (e) {
+                hedef.innerHTML = '';
+                document.body.classList.remove('sayfali');
+            }
+        }
+
+        function uygula() {
+            document.body.className = 'g-' + g + ' foto-' + b;
+            var d = document.querySelectorAll('[data-gorunum]');
+            for (var i = 0; i < d.length; i++) d[i].setAttribute('aria-pressed', d[i].getAttribute('data-gorunum') === g ? 'true' : 'false');
+            var s = document.getElementById('foto-boyutu');
+            if (s) s.value = b;
+            sayfala();
+        }
+        document.addEventListener('click', function (e) {
+            var t = e.target.closest ? e.target.closest('[data-gorunum]') : null;
+            if (!t) return;
+            g = t.getAttribute('data-gorunum');
+            kaydet('pdf_gorunum', g);
+            uygula();
+        });
+        var secim = document.getElementById('foto-boyutu');
+        if (secim) secim.addEventListener('change', function () {
+            if (B.indexOf(secim.value) >= 0) { b = secim.value; kaydet('pdf_foto_boyutu', b); uygula(); }
+        });
+        uygula();
+        // Yazı tipleri ve görseller yüklenince ölçüler değişebilir: yeniden sayfala
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(sayfala);
+        window.addEventListener('load', sayfala);
+    }
+    // Kâğıt içerik yüksekliği (mm): A4 (297) ve Letter (279) kâğıda, tarayıcı kenar boşluklarıyla sığar
+    const KAGIT_ICERIK_MM = 238;
+    const betik = () => '<script>(' + formBetigi.toString() + ')(' + JSON.stringify({
+        G: GORUNUMLER, B: Object.keys(FOTO_BOYUTLARI), yukseklik: KAGIT_ICERIK_MM
+    }) + ');<\/script>'; // "<\/" yazımı: modül sayfaya gömüldüğünde sayfanın kendi betiğini kapatmasın
 
     // ---- CSS ----
     const css = (ayar) => {
@@ -870,8 +1049,18 @@ const OnayFormu = (() => {
         c += 'body.g-katalog .imza-kutu{border-radius:12px;background:#f8fafc}body.g-katalog .ortak h2{font-size:' + Math.round(f.onayBaslik * 1.2) + 'px}';
         c += "body.g-tablo .ortak h2{font-family:Inter,sans-serif;text-transform:uppercase;letter-spacing:1.2px;color:#475569}";
 
-        // Yazdırma: çubuk gizli, kâğıt kenar boşluğu
-        c += '@media print{.arac{display:none}.sayfa{padding:0;max-width:none}}';
+        // Kâğıtlar (sayfalama betiği çalışınca): ekranda gri zemin üzerinde A4 sayfalar, içerik genişliği sabit
+        c += 'body.sayfali{background:#e5e7eb}body.sayfali .kaynak{display:none}body.sayfali .sayfa{max-width:none;padding:72px 0 40px}';
+        c += '.kagit{width:210mm;min-height:297mm;margin:0 auto 18px;padding:14mm 15mm 9mm;background:#fff;box-shadow:0 2px 14px rgba(15,23,42,.14);display:flex;flex-direction:column}';
+        c += '.kagit-ic{width:180mm;flex:none}';
+        c += '.kagit-alt{margin-top:auto;padding-top:6px;display:flex;justify-content:space-between;gap:16px;font-size:9px;letter-spacing:.4px;color:#94a3b8;border-top:1px solid #e2e8f0}';
+        c += '.devam{font-family:Inter,sans-serif;font-size:10px;font-weight:600;letter-spacing:1px;text-transform:uppercase;color:#94a3b8;margin-left:10px}';
+        // Yazdırma: çubuk gizli, kâğıt kenar boşluğu; her kâğıt ayrı sayfa (yükseklik sayfaya sığacak kadar)
+        c += '@media print{.arac{display:none}.sayfa{padding:0;max-width:none}' +
+            'body.sayfali{background:#fff}body.sayfali .sayfa{padding:0}' +
+            '.kagit{width:auto;min-height:0;margin:0;padding:0;box-shadow:none;display:block;page-break-after:always;break-after:page}' +
+            '.kagit:last-child{page-break-after:auto;break-after:auto}' +
+            '.kagit-ic{min-height:' + KAGIT_ICERIK_MM + 'mm}.kagit-alt{margin-top:0}}';
         c += '@page{size:A4;margin:14mm 12mm}';
         return c;
     };
@@ -886,7 +1075,10 @@ const OnayFormu = (() => {
             '<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">' +
             '<style>' + css(a) + '</style></' + 'head>' +
             '<' + 'body class="g-kurumsal foto-buyuk">' + cubuk() + '<main class="sayfa">' +
-            kurumsalBlogu(v, a) + katalogBlogu(v, a) + tabloBlogu(v, a) + ortakBolum(v, a) +
+            // Kaynak: üç görünüm ve ortak bölüm (betik çalışmazsa form doğrudan bunlarla görünür)
+            '<div class="kaynak">' + kurumsalBlogu(v, a) + katalogBlogu(v, a) + tabloBlogu(v, a) + ortakBolum(v, a) + '</div>' +
+            // Betik seçili görünümü buraya A4 kâğıtlar hâlinde dizer
+            '<div class="kagitlar" id="kagitlar"></div>' +
             '</main>' + betik() + '</' + 'body></' + 'html>';
     };
 
@@ -14375,13 +14567,16 @@ function App() {
       sutunlar: w,
       notSatiri: Math.max(0, parseInt(F.notSatirSayisi) || 0)
     });
-    const win = window.open('', '_blank');
+    const formAdresi = URL.createObjectURL(new Blob([html], {
+      type: 'text/html;charset=utf-8'
+    }));
+    const ua = navigator.userAgent;
+    const safariMasaustu = /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR|Android/.test(ua) && !(navigator.maxTouchPoints > 1);
+    const win = safariMasaustu ? window.open(formAdresi, '_blank', 'width=1100,height=900') : window.open(formAdresi, '_blank');
     if (!win) {
       alert('⚠️ Form penceresi açılamadı.\n\nTarayıcı açılır pencereyi engelledi; adres çubuğundaki uyarıdan bu siteye izin verin.');
       return;
     }
-    win.document.write(html);
-    win.document.close();
     try {
       win.focus();
     } catch (e) {}
