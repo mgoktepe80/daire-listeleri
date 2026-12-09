@@ -1260,13 +1260,18 @@ const NotMaddeleri = (() => {
         return { ana: r[0], koyuMetin: r[1], acikMetin: r[2] };
     };
 
+    // Backspace maddeyi yalnız madde zaten boşken ve tuşa YENİ basıldığında kaldırır.
+    // Basılı tutulan tuşun tekrarları (tekrar=true) yazıyı bitirince durur: madde ve
+    // önceki maddeler art arda silinmez.
+    const geriSilmeMaddeyiSiler = (metin, tekrar) => !tekrar && !tekSatir(metin);
+
     let sayac = 0;
     const yeniId = () => 'm' + Date.now().toString(36) + (sayac++).toString(36) + Math.random().toString(36).slice(2, 6);
 
     return {
         GENEL, VARSAYILAN_BIRIMLER, birimleriDuzelt, tekSatir, maddeleriOku, metneCevir, maddeleriYaz,
         etkinBirim, birimAdi, birimSayilari, birimeGore, kopyaMetni, yeniId,
-        metinDonustur, maddeleriDonustur, birimRengi
+        metinDonustur, maddeleriDonustur, birimRengi, geriSilmeMaddeyiSiler
     };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = NotMaddeleri;
@@ -2011,7 +2016,7 @@ function NotMaddeleriDuzenleyici({
       }
     } else if (e.key === 'Backspace' && !s.metin) {
       e.preventDefault();
-      sil(s.id, true);
+      if (NotMaddeleri.geriSilmeMaddeyiSiler(s.metin, e.repeat)) sil(s.id, true);
     }
   };
   const gorunenler = satirlar.filter(gorunur);
